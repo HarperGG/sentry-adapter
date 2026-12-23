@@ -1,0 +1,224 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"sentry-adapter/internal/agentos"
+	"sentry-adapter/internal/config"
+	"sentry-adapter/internal/sentry"
+)
+
+const annoQuestion = "预发环境，腾讯云，Driving_Lidar_seg，数据集ID：181238-abc，卡在质检后自动检查中，不会流转了，辛苦看下什么问题？"
+const annoEvent = "1234567890abcdef1234567890abcdef"
+const annoReport = `{"feedback_type":"platform_bug","analysis_status":"部分完成",
+"feedback_summary":{"description":"质检后未流转"},
+"matched_issue_id":"42","matched_event_id":"` + annoEvent + `",
+"root_cause":{"conclusion":"检查请求超时 @所有人 https://fake.invalid","category":"无法判定","confidence":"中","confidence_score":60},
+"evidence":[{"observation":"请求超时","reference":"` + annoEvent + `"}],
+"recommendations":{"verification_steps":["核查自动检查服务日志"]},
+"links":{"sentry_issue":"https://fake.invalid/issues/1/"}}`
+
+func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc) http.HandlerFunc {
+	t.Helper()
+	server := httptest.NewServer(upstream)
+	t.Cleanup(server.Close)
+	agent, err := agentos.New(server.URL, "200004", "adapter", "agent-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := sentry.New(server.URL, "sentry-key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{SentryOrg: "sentry", AnnoAllowedProjects: []string{"anno-pre"}}
+	return annoHandler(cfg, agent, sc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func annoRequest(body string) *http.Request {
+	req := httptest.NewRequest("POST", "/api/v1/anno/analyze", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json; charset=utf-8")
+	return req
+}
+
+func TestAnnoSync(t *testing.T) {
+	const session = `{"code":"0000","data":{"sessionId":"new-session"}}`
+	handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			var input map[string]string
+			if json.NewDecoder(r.Body).Decode(&input) != nil || input["agentId"] != "200004" || r.Header.Get("Authorization") != "Bearer agent-key" {
+				t.Error("unexpected AgentOS request")
+			}
+			switch r.URL.Path {
+			case "/create_session":
+				fmt.Fprint(w, session)
+			case "/chat_stream":
+				if input["sessionId"] != "new-session" || strings.Contains(input["message"], "@智驾小助手") {
+					t.Error("unexpected session or unstripped command")
+				}
+				for _, want := range []string{annoQuestion, `"dataset_id":"181238-abc"`, `"allowed_projects":["anno-pre"]`, "sentry_list_issues", "matched_event_id"} {
+					if !strings.Contains(input["message"], want) {
+						t.Errorf("missing prompt field %s", want)
+					}
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				frame, _ := json.Marshal(map[string]string{"type": "text", "content": annoReport})
+				fmt.Fprintf(w, "data: %s\n\n", frame)
+				w.(http.Flusher).Flush()
+				// Wait longer than the HTTP server write timeout before completion.
+				time.Sleep(150 * time.Millisecond)
+				fmt.Fprint(w, "data: {\"type\":\"done\",\"reason\":\"completed\"}\n\n")
+			default:
+				t.Error("unexpected AgentOS path")
+			}
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer sentry-key" {
+			t.Error("missing Sentry authentication")
+		}
+		switch r.URL.Path {
+		case "/api/0/organizations/sentry/issues/42/":
+			fmt.Fprint(w, `{"id":"42","issueCategory":"error","project":{"slug":"anno-pre"}}`)
+		case "/api/0/organizations/sentry/issues/42/events/" + annoEvent + "/":
+			fmt.Fprint(w, `{"eventID":"`+annoEvent+`","contexts":{"annotation_task":{"datasetId":"181238-abc"}}}`)
+		default:
+			t.Error("unexpected Sentry path")
+		}
+	})
+	api := httptest.NewUnstartedServer(handler)
+	api.Config.WriteTimeout = 50 * time.Millisecond
+	api.Start()
+	defer api.Close()
+	req, err := http.NewRequest(http.MethodPost, api.URL+"/api/v1/anno/analyze", strings.NewReader(`{"content":"@智驾小助手 /anno `+annoQuestion+`"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	start := time.Now()
+	resp, err := api.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var got annoResponse
+	if resp.StatusCode != 200 || time.Since(start) < 150*time.Millisecond || json.NewDecoder(resp.Body).Decode(&got) != nil {
+		t.Fatalf("unexpected synchronous response: %d", resp.StatusCode)
+	}
+	if got.Confidence != "中" || got.ConfidenceScore == nil || *got.ConfidenceScore != 60 ||
+		!strings.HasSuffix(got.SentryURL, "/organizations/sentry/issues/42/") || !strings.Contains(got.Reply, got.SentryURL) ||
+		!strings.Contains(got.Reply, "检查请求超时") || strings.Contains(got.Reply, "fake.invalid") || strings.Contains(got.Reply, "@") {
+		t.Fatalf("invalid reply: %+v", got)
+	}
+}
+
+func TestAnnoInput(t *testing.T) {
+	handler := annoHandler(config.Config{}, nil, nil, nil)
+	for _, tc := range []struct {
+		body, media string
+		status      int
+	}{
+		{`{"content":"test"}`, "text/plain", 415},
+		{`{}`, "application/json", 400},
+		{`{"content":" /anno "}`, "application/json", 400},
+		{`{"content":"x"}{}`, "application/json", 400},
+		{`{"content":"dataset_id=a-1，数据集ID：a-2"}`, "application/json", 400},
+		{strings.Repeat("x", 16385), "application/json", 413},
+	} {
+		r := annoRequest(tc.body)
+		r.Header.Set("Content-Type", tc.media)
+		w := httptest.NewRecorder()
+		handler(w, r)
+		if w.Code != tc.status || !json.Valid(w.Body.Bytes()) {
+			t.Errorf("got %d, want %d", w.Code, tc.status)
+		}
+	}
+}
+
+func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
+	for _, tc := range []struct {
+		name, report, project, dataset string
+		status                         int
+	}{
+		{"no match", `{"analysis_status":"信息不足","root_cause":{"confidence":"未知","conclusion":"未找到对应的检查记录"},"recommendations":{"verification_steps":["请提供发生时间"]}}`, "", "", 200},
+		{"wrong project", annoReport, "anno-dev", "181238-abc", 200},
+		{"wrong dataset", annoReport, "anno-pre", "181238", 200},
+		{"invalid report", `{}`, "", "", 502},
+		{"inconsistent confidence", strings.Replace(annoReport, "60", "90", 1), "", "", 502},
+		{"failed", `{"analysis_status":"分析失败"}`, "", "", 502},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/create_session":
+					fmt.Fprint(w, `{"code":"0000","data":{"sessionId":"one"}}`)
+				case "/chat_stream":
+					frame, _ := json.Marshal(map[string]string{"type": "text", "content": tc.report})
+					fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"done\",\"reason\":\"completed\"}\n\n", frame)
+				case "/api/0/organizations/sentry/issues/42/":
+					fmt.Fprintf(w, `{"id":"42","project":{"slug":%q}}`, tc.project)
+				case "/api/0/organizations/sentry/issues/42/events/" + annoEvent + "/":
+					if tc.project != "anno-pre" {
+						t.Error("read event outside scope")
+					}
+					fmt.Fprintf(w, `{"eventID":"%s","tags":[{"key":"dataset_id","value":%q}]}`, annoEvent, tc.dataset)
+				default:
+					t.Error("unexpected upstream request")
+				}
+			})
+			w := httptest.NewRecorder()
+			handler(w, annoRequest(`{"content":"`+annoQuestion+`"}`))
+			var got annoResponse
+			if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.SentryURL != "" || got.ConfidenceScore != nil || strings.Contains(w.Body.String(), "检查请求超时") {
+				t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
+			}
+			if tc.status == 200 && (got.Confidence != "未知" || got.Status != "信息不足" || got.NextStep == "") {
+				t.Fatalf("missing fallback %s", w.Body.String())
+			}
+			if tc.name == "no match" && (got.Analysis != "未找到对应的检查记录" || got.NextStep != "请提供发生时间") {
+				t.Fatalf("lost useful clarification: %s", w.Body.String())
+			}
+		})
+	}
+}
+
+func TestAnnoCancellationAndTimeout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cancelled := make(chan struct{})
+	handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		w.(http.Flusher).Flush()
+		cancel()
+		select {
+		case <-r.Context().Done():
+			close(cancelled)
+		case <-time.After(5 * time.Second):
+			t.Error("upstream was not cancelled")
+		}
+	})
+	w := httptest.NewRecorder()
+	handler(w, annoRequest(`{"content":"卡住了"}`).WithContext(ctx))
+	if w.Body.Len() != 0 {
+		t.Fatal("sent a reply after caller disconnected")
+	}
+	select {
+	case <-cancelled:
+	case <-time.After(2 * time.Second):
+		t.Error("missing upstream cancellation")
+	}
+	expired, stop := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer stop()
+	w = httptest.NewRecorder()
+	handler(w, annoRequest(`{"content":"卡住了"}`).WithContext(expired))
+	if w.Code != 504 {
+		t.Fatalf("expected timeout: %d", w.Code)
+	}
+}

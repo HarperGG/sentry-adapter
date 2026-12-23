@@ -92,9 +92,24 @@ type eventResponse struct {
 	} `json:"tags"`
 }
 
-func (c *Client) GetFeedback(ctx context.Context, org, issueID, preferredEventID string) (Feedback, error) {
+func (c *Client) getIssue(ctx context.Context, org, issueID string) (issueResponse, error) {
 	var issue issueResponse
-	if err := c.getJSON(ctx, "/api/0/organizations/"+url.PathEscape(org)+"/issues/"+url.PathEscape(issueID)+"/", &issue); err != nil {
+	err := c.getJSON(ctx, "/api/0/organizations/"+url.PathEscape(org)+"/issues/"+url.PathEscape(issueID)+"/", &issue)
+	return issue, err
+}
+
+func (c *Client) getIssueEvent(ctx context.Context, org, issueID, eventID string) (eventResponse, error) {
+	var event eventResponse
+	err := c.getJSON(ctx, "/api/0/organizations/"+url.PathEscape(org)+"/issues/"+url.PathEscape(issueID)+"/events/"+url.PathEscape(eventID)+"/", &event)
+	if event.EventID == "" {
+		event.EventID = event.ID
+	}
+	return event, err
+}
+
+func (c *Client) GetFeedback(ctx context.Context, org, issueID, preferredEventID string) (Feedback, error) {
+	issue, err := c.getIssue(ctx, org, issueID)
+	if err != nil {
 		return Feedback{}, err
 	}
 	if !strings.EqualFold(issue.IssueCategory, "feedback") {
@@ -104,15 +119,27 @@ func (c *Client) GetFeedback(ctx context.Context, org, issueID, preferredEventID
 	if eventID == "" {
 		eventID = "oldest"
 	}
-	var event eventResponse
-	if err := c.getJSON(ctx, "/api/0/organizations/"+url.PathEscape(org)+"/issues/"+url.PathEscape(issueID)+"/events/"+url.PathEscape(eventID)+"/", &event); err != nil {
+	event, err := c.getIssueEvent(ctx, org, issueID, eventID)
+	if err != nil {
 		return Feedback{}, err
 	}
 	if event.EventID != "" {
 		eventID = event.EventID
-	} else if event.ID != "" {
-		eventID = event.ID
 	}
+	if eventID == "" || eventID == "oldest" {
+		return Feedback{}, errors.New("Sentry event has no ID")
+	}
+	f := event.metadata(eventID)
+	f.IsFeedback = true
+	f.IssueID, f.Project, f.Title = issueID, issue.Project.Slug, issue.Title
+	if name := strings.TrimSpace(issue.Metadata.Name); name != "" {
+		f.Username = name
+	}
+	f.IssueURL = c.feedbackURL(org, issueID, issue.Project.Slug, issue.Project.ID, issue.Permalink)
+	return f, nil
+}
+
+func (event eventResponse) metadata(eventID string) Feedback {
 	var details struct {
 		AssociatedEventID string `json:"associated_event_id"`
 		Message           string `json:"message"`
@@ -193,22 +220,12 @@ func (c *Client) GetFeedback(ctx context.Context, org, issueID, preferredEventID
 	if kind == "" && !strings.EqualFold(strings.TrimSpace(details.Type), "feedback") {
 		kind = strings.TrimSpace(details.Type)
 	}
-	username := strings.TrimSpace(issue.Metadata.Name)
-	if username == "" {
-		username = strings.TrimSpace(details.Name)
-	}
-	f := Feedback{
-		IsFeedback: true,
-		IssueID:    issueID, EventID: eventID, Project: issue.Project.Slug,
+	return Feedback{
+		EventID:           eventID,
 		AssociatedErrorID: associatedErrorID(eventID, associatedIDs),
-		Title:             issue.Title, Message: details.Message, Username: username, Kind: kind,
+		Message:           details.Message, Username: strings.TrimSpace(details.Name), Kind: kind,
 		TaskType: taskType, DatasetID: datasetID, CloudServer: cloudServerFromURL(sourceURL),
-		IssueURL: c.feedbackURL(org, issueID, issue.Project.Slug, issue.Project.ID, issue.Permalink),
 	}
-	if eventID == "" || eventID == "oldest" {
-		return Feedback{}, errors.New("Sentry event has no ID")
-	}
-	return f, nil
 }
 
 var eventIDFormat = regexp.MustCompile(`^(?:[[:xdigit:]]{32}|[[:xdigit:]]{8}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{4}-[[:xdigit:]]{12})$`)

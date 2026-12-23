@@ -275,6 +275,15 @@ func sanitizedText(value string) string {
 	return inlineURL.ReplaceAllString(value, "（链接已省略）")
 }
 
+// PlainText prepares a model-generated field for a plain-text group reply.
+func PlainText(value string) string {
+	value = strings.ReplaceAll(sanitizedText(value), "@", "＠")
+	if runes := []rune(value); len(runes) > maxFieldRunes {
+		return string(runes[:maxFieldRunes]) + "…"
+	}
+	return value
+}
+
 func escapeField(value, fallback string) string {
 	if value == "" {
 		return fallback

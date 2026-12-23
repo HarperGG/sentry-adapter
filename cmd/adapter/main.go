@@ -125,6 +125,14 @@ func run(logger *slog.Logger) error {
 		_, _ = io.WriteString(out, `{"status":"ready"}`)
 	})
 	mux.HandleFunc("POST /webhooks/sentry/user-feedback", feedbackHandler(cfg, db, logger))
+	if cfg.AnnoEnabled {
+		agent, err := agentos.New(cfg.AgentOSBaseURL, cfg.AnnoAgentOSAppID, cfg.AgentOSUserID, cfg.AgentOSBearerToken)
+		if err != nil {
+			return err
+		}
+		mux.HandleFunc("POST /api/v1/anno/analyze", annoHandler(cfg, agent, sentryClient, logger))
+		logger.Info("synchronous anno analysis enabled", "app_id", cfg.AnnoAgentOSAppID, "allowed_projects", cfg.AnnoAllowedProjects)
+	}
 	server := &http.Server{Addr: cfg.ListenAddr, Handler: mux,
 		ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
 		WriteTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,

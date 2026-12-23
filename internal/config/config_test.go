@@ -7,7 +7,8 @@ import (
 	"testing"
 )
 
-func TestRCAConfiguration(t *testing.T) {
+func baseAnalysisEnv(t *testing.T) {
+	t.Helper()
 	for name, value := range map[string]string{
 		"TEAMBITION_MODE": "mock", "DATABASE_URL": "postgres://example.invalid/adapter",
 		"SENTRY_WEBHOOK_SECRET": "test-secret", "SENTRY_AUTH_TOKEN": "test-token",
@@ -15,11 +16,42 @@ func TestRCAConfiguration(t *testing.T) {
 		"RCA_ENABLED": "", "RCA_ALLOWED_PROJECTS": "", "AGENTOS_APP_ID": "", "AGENTOS_USER_ID": "", "AGENTOS_BASE_URL": "",
 		"AGENTOS_BEARER_TOKEN": "", "AGENTOS_BEARER_TOKEN_FILE": "",
 		"DINGTALK_WEBHOOK_URL": "", "DINGTALK_WEBHOOK_URL_FILE": "",
+		"ANNO_ENABLED": "", "ANNO_AGENTOS_APP_ID": "", "ANNO_ALLOWED_PROJECTS": "",
 	} {
 		t.Setenv(name, value)
 	}
-	if cfg, err := Load(); err != nil || cfg.RCAEnabled {
-		t.Fatalf("expected legacy configuration to run with RCA disabled, err=%v", err)
+}
+
+func TestAnnoConfiguration(t *testing.T) {
+	baseAnalysisEnv(t)
+	t.Setenv("ANNO_ENABLED", "enabled")
+	if _, err := Load(); err == nil {
+		t.Fatal("accepted an invalid anno switch")
+	}
+	t.Setenv("ANNO_ENABLED", "true")
+	t.Setenv("AGENTOS_BEARER_TOKEN", "agent-key")
+	t.Setenv("AGENTOS_APP_ID", "shared")
+	cfg, err := Load()
+	if err != nil || cfg.RCAEnabled || !cfg.AnnoEnabled || cfg.AnnoAgentOSAppID != "shared" ||
+		cfg.AgentOSBearerToken != "agent-key" || !slices.Equal(cfg.AnnoAllowedProjects, []string{"anno-pre"}) {
+		t.Fatalf("could not enable anno independently: %v", err)
+	}
+	t.Setenv("ANNO_AGENTOS_APP_ID", "dedicated")
+	t.Setenv("ANNO_ALLOWED_PROJECTS", "anno-pre, anno-dev")
+	cfg, err = Load()
+	if err != nil || cfg.AgentOSAppID != "shared" || cfg.AnnoAgentOSAppID != "dedicated" || !slices.Equal(cfg.AnnoAllowedProjects, []string{"anno-pre", "anno-dev"}) {
+		t.Fatalf("unexpected anno override: %v", err)
+	}
+	t.Setenv("ANNO_ALLOWED_PROJECTS", "*")
+	if _, err := Load(); err == nil {
+		t.Fatal("allowed unrestricted group queries")
+	}
+}
+
+func TestRCAConfiguration(t *testing.T) {
+	baseAnalysisEnv(t)
+	if cfg, err := Load(); err != nil || cfg.RCAEnabled || cfg.AnnoEnabled {
+		t.Fatalf("expected legacy configuration to run with both entry points disabled, err=%v", err)
 	}
 	t.Setenv("RCA_ENABLED", "enabled")
 	if _, err := Load(); err == nil {

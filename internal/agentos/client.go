@@ -86,6 +86,10 @@ func (c *Client) Analyze(ctx context.Context, issueID, issueURL, eventID, feedba
 	if err != nil {
 		return nil, err
 	}
+	return c.runAnalysis(ctx, message, feedbackType)
+}
+
+func (c *Client) runAnalysis(ctx context.Context, message, feedbackType string) (json.RawMessage, error) {
 	ctx, cancel := context.WithTimeout(ctx, AnalysisTimeout)
 	defer cancel()
 	sessionID, err := c.createSession(ctx)

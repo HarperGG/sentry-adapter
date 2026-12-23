@@ -1,0 +1,149 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"mime"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"sentry-adapter/internal/agentos"
+	"sentry-adapter/internal/config"
+	"sentry-adapter/internal/dingtalk"
+	"sentry-adapter/internal/sentry"
+)
+
+var (
+	annoPrefix   = regexp.MustCompile(`(?i)^(?:@智驾小助手[\s　]*)?/anno(?:[\s　]+|$)`)
+	datasetLabel = regexp.MustCompile(`(?i)(?:数据集\s*(?:id|编号)?|\bdataset[_ ]?id)\s*[:：=]?\s*([a-z0-9][a-z0-9_-]*)?`)
+)
+
+type annoResponse struct {
+	Status          string `json:"analysis_status"`
+	Analysis        string `json:"analysis"`
+	Confidence      string `json:"confidence"`
+	ConfidenceScore *int   `json:"confidence_score"`
+	SentryURL       string `json:"sentry_url,omitempty"`
+	NextStep        string `json:"next_step,omitempty"`
+	Reply           string `json:"reply"`
+}
+
+func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, logger *slog.Logger) http.HandlerFunc {
+	// Bound simultaneous long-lived requests independently of webhook workers.
+	slots := make(chan struct{}, 8)
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		fail := func(status int, message string) {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+		}
+		if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
+			fail(http.StatusUnsupportedMediaType, "请使用 application/json")
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 16<<10))
+		if err != nil {
+			fail(http.StatusRequestEntityTooLarge, "请求体无效或超过 16 KiB")
+			return
+		}
+		var input struct {
+			Content string `json:"content"`
+		}
+		if json.Unmarshal(body, &input) != nil {
+			fail(http.StatusBadRequest, "请提供 JSON 格式的 content 字符串")
+			return
+		}
+		question := strings.TrimSpace(annoPrefix.ReplaceAllString(strings.TrimSpace(input.Content), ""))
+		if question == "" {
+			fail(http.StatusBadRequest, "请在 /anno 后描述问题")
+			return
+		}
+		var datasetID string
+		for _, match := range datasetLabel.FindAllStringSubmatch(question, -1) {
+			if match[1] == "" {
+				continue
+			}
+			if datasetID != "" && datasetID != match[1] {
+				fail(http.StatusBadRequest, "请每次只查询一个数据集")
+				return
+			}
+			datasetID = match[1]
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			fail(http.StatusTooManyRequests, "分析请求较多，请稍后再试")
+			return
+		}
+
+		// The server's default 5s write deadline is for short webhook requests.
+		ctx, cancel := context.WithTimeout(r.Context(), agentos.AnalysisTimeout)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		if err := http.NewResponseController(w).SetWriteDeadline(deadline.Add(5 * time.Second)); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			fail(http.StatusInternalServerError, "无法设置请求期限")
+			return
+		}
+		report, err := agent.AnalyzeAnno(ctx, cfg.SentryOrg, cfg.AnnoAllowedProjects, question, datasetID)
+		var link string
+		if err == nil && report.Notifiable() {
+			link, err = sc.VerifyAnnoMatch(ctx, cfg.SentryOrg, cfg.AnnoAllowedProjects, report.MatchedIssueID, report.MatchedEventID, datasetID)
+		}
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			return
+		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+			fail(http.StatusGatewayTimeout, "分析超时，请稍后重试")
+			return
+		case err != nil || report.AnalysisStatus == "分析失败":
+			logger.Warn("anno analysis failed", "status", report.AnalysisStatus, "error", err)
+			fail(http.StatusBadGateway, "分析或 Sentry 核验失败，请稍后重试")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(annoResult(report, link))
+	}
+}
+
+func annoResult(report agentos.AnnoReport, link string) annoResponse {
+	result := annoResponse{
+		Status: "信息不足", Analysis: "暂未核实与本次问题匹配的 Sentry 事件，无法判断原因。",
+		Confidence: "未知", NextStep: "请补充发生时间、数据集 ID 或报错信息。",
+	}
+	if report.AnalysisStatus == "信息不足" && report.RootCause.Confidence == "未知" {
+		if explanation := dingtalk.PlainText(report.RootCause.Conclusion); explanation != "" {
+			result.Analysis = explanation
+		}
+	}
+	if link != "" {
+		result.Status = report.AnalysisStatus
+		result.Analysis = dingtalk.PlainText(report.RootCause.Conclusion)
+		result.Confidence = report.RootCause.Confidence
+		result.ConfidenceScore = report.RootCause.ConfidenceScore
+		result.SentryURL = link
+		result.NextStep = ""
+	}
+	if steps := report.Recommendations.VerificationSteps; len(steps) > 0 && (link != "" || report.AnalysisStatus == "信息不足") {
+		if step := dingtalk.PlainText(steps[0]); step != "" {
+			result.NextStep = step
+		}
+	}
+	result.Reply = "分析：" + result.Analysis + "\n置信度：" + result.Confidence
+	if result.ConfidenceScore != nil {
+		result.Reply += fmt.Sprintf("（%d/100）", *result.ConfidenceScore)
+	}
+	if result.NextStep != "" {
+		result.Reply += "\n下一步：" + result.NextStep
+	}
+	if link != "" {
+		result.Reply += "\nSentry：" + link
+	}
+	return result
+}

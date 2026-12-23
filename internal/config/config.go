@@ -18,6 +18,9 @@ type Config struct {
 	SentryProject                  string
 	RCAEnabled                     bool
 	RCAAllowedProjects             []string
+	AnnoEnabled                    bool
+	AnnoAgentOSAppID               string
+	AnnoAllowedProjects            []string
 	AgentOSBaseURL                 string
 	AgentOSAppID                   string
 	AgentOSUserID                  string
@@ -99,11 +102,24 @@ func Load() (Config, error) {
 	if err != nil {
 		return c, errors.New("RCA_ENABLED must be a boolean")
 	}
-	if c.RCAEnabled {
-		if c.RCAAllowedProjects, err = parseRCAProjects(os.Getenv("RCA_ALLOWED_PROJECTS")); err != nil {
+	c.AnnoEnabled, err = strconv.ParseBool(fallback(os.Getenv("ANNO_ENABLED"), "false"))
+	if err != nil {
+		return c, errors.New("ANNO_ENABLED must be a boolean")
+	}
+	if c.AnnoEnabled {
+		c.AnnoAgentOSAppID = fallback(strings.TrimSpace(os.Getenv("ANNO_AGENTOS_APP_ID")), c.AgentOSAppID)
+		c.AnnoAllowedProjects, err = parseProjects("ANNO_ALLOWED_PROJECTS", "anno-pre", false)
+		if err != nil {
 			return c, err
 		}
+	}
+	if c.RCAEnabled || c.AnnoEnabled {
 		if c.AgentOSBearerToken, err = secret("AGENTOS_BEARER_TOKEN"); err != nil {
+			return c, err
+		}
+	}
+	if c.RCAEnabled {
+		if c.RCAAllowedProjects, err = parseProjects("RCA_ALLOWED_PROJECTS", "anno-seg-test", true); err != nil {
 			return c, err
 		}
 		if c.DingTalkWebhookURL, err = secret("DINGTALK_WEBHOOK_URL"); err != nil {
@@ -165,16 +181,16 @@ func fallback(value, defaultValue string) string {
 }
 
 // An empty slice represents the explicit all-projects setting.
-func parseRCAProjects(value string) ([]string, error) {
-	value = strings.TrimSpace(value)
-	if value == "*" {
+func parseProjects(name, defaultProject string, allowAll bool) ([]string, error) {
+	value := strings.TrimSpace(os.Getenv(name))
+	if allowAll && value == "*" {
 		return nil, nil
 	}
-	projects := strings.Split(fallback(value, "anno-seg-test"), ",")
+	projects := strings.Split(fallback(value, defaultProject), ",")
 	for i, project := range projects {
 		project = strings.TrimSpace(project)
 		if project == "" || strings.Contains(project, "*") {
-			return nil, errors.New("RCA_ALLOWED_PROJECTS must contain comma-separated project slugs or a single *")
+			return nil, fmt.Errorf("%s must contain comma-separated project slugs", name)
 		}
 		projects[i] = project
 	}
