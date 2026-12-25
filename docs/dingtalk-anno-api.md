@@ -18,7 +18,7 @@
 
 用户输入示例
 
-> @智驾小助手 /anno 预发环境，腾讯云，Driving_Lidar_seg，数据集ID：181238-abc，卡在质检后自动检查中，不会流转了，辛苦看下什么问题？
+> @智驾小助手 /anno 预发环境，腾讯云，Driving_Lidar_seg，数据集ID：181238-abc，卡在质检后自动检查中，接口提示请求超时。
 
 1. 收到被 @ 的消息后，校验调用权限，识别独立命令 `/anno`，保留原群会话标识。若消息重复投递，建议按消息 ID 去重。同一问题每次请求都会启动一次新分析。
 2. 取命令后的原文作为 `content`，用 JSON 序列化器生成请求体。无需自行拆分环境、云或数据集。一次询问一个数据集。若正文为空，直接提示“请在 /anno 后描述问题，建议附环境、数据集 ID 和发生时间”。
@@ -31,34 +31,63 @@
 ADAPTER_URL=https://sentry-adapter.gwm-adas.com
 curl -sS -i --connect-timeout 5 --max-time 780 \
   -H 'Content-Type: application/json' \
-  --data '{"content":"预发环境，腾讯云，Driving_Lidar_seg，数据集ID：181238-abc，卡在质检后自动检查中，不会流转了，辛苦看下什么问题？"}' \
+  --data '{"content":"预发环境，腾讯云，Driving_Lidar_seg，数据集ID：181238-abc，卡在质检后自动检查中，接口提示请求超时。"}' \
   "${ADAPTER_URL}/api/v1/anno/analyze"
 ```
 
-以下两份响应为模拟数据。第一份展示已匹配到 Sentry 事件时的回复。
+**只转发 `reply` 的小助手无需改动。** 自定义卡片可读取 `category` 和 `analysis_basis` 展示问题方向和依据。以下三种结果都返回 HTTP 200，示例为模拟数据。
+
+| analysis_basis | 如何展示 |
+| --- | --- |
+| `sentry` | 已核对相关 Sentry 事件，可展示链接。事件相关性不等于根因已确定 |
+| `description` | 仅依据用户描述的初判，显示排查方向和具体建议。低置信度，无链接 |
+| `insufficient` | 无法确定排查方向，显示追问。未知置信度，无链接 |
+
+**接口报错，匹配到 Sentry 事件**
 
 ```json
 {
   "analysis_status": "部分完成",
+  "analysis_basis": "sentry",
+  "category": "平台或接口",
   "analysis": "自动检查请求超时，尚需确认服务端是否完成处理。",
   "confidence": "中",
   "confidence_score": 60,
   "sentry_url": "https://sentry.example.org/organizations/sentry/issues/42/",
   "next_step": "核对该时段的自动检查服务日志。",
-  "reply": "分析：自动检查请求超时，尚需确认服务端是否完成处理。\n置信度：中（60/100）\n下一步：核对该时段的自动检查服务日志。\nSentry：https://sentry.example.org/organizations/sentry/issues/42/"
+  "reply": "问题类型：平台或接口\n分析：自动检查请求超时，尚需确认服务端是否完成处理。\n置信度：中（60/100）\n下一步：核对该时段的自动检查服务日志。\nSentry：https://sentry.example.org/organizations/sentry/issues/42/"
 }
 ```
 
-第二份展示没有可靠匹配时的回复。此时仍为 HTTP 200。
+**结算失败，根据描述初判**
+
+> 火山云，生产环境，PSD_3D，数据集ID：PSD_3D_20261221155440013_1，标注结算和扣罚已经配置，但结算状态显示结算失败，辛苦看下什么问题
+
+```json
+{
+  "analysis_status": "部分完成",
+  "analysis_basis": "description",
+  "category": "业务结算",
+  "analysis": "已配置结算和扣罚，还需确认本批次是否命中规则、待结算明细是否完整。仅凭失败状态无法排除平台异常。",
+  "confidence": "低",
+  "confidence_score": 30,
+  "next_step": "请查看本次结算的首条失败明细。若提示未匹配规则，核对生效时间和适用品类。若提示缺少字段，核对对应的结算数据。",
+  "reply": "初判方向：业务结算（仅依据描述）\n分析：已配置结算和扣罚，还需确认本批次是否命中规则、待结算明细是否完整。仅凭失败状态无法排除平台异常。\n置信度：低（30/100）\n下一步：请查看本次结算的首条失败明细。若提示未匹配规则，核对生效时间和适用品类。若提示缺少字段，核对对应的结算数据。"
+}
+```
+
+**只有数据集编号，缺少具体现象**
 
 ```json
 {
   "analysis_status": "信息不足",
-  "analysis": "暂未核实与本次问题匹配的 Sentry 事件，无法判断原因。",
+  "analysis_basis": "insufficient",
+  "category": "无法判定",
+  "analysis": "现有线索还不足以判断问题方向。",
   "confidence": "未知",
   "confidence_score": null,
-  "next_step": "请补充首次卡住的时间，尽量精确到分钟。",
-  "reply": "分析：暂未核实与本次问题匹配的 Sentry 事件，无法判断原因。\n置信度：未知\n下一步：请补充首次卡住的时间，尽量精确到分钟。"
+  "next_step": "请补充出错前的操作、页面状态或具体报错。",
+  "reply": "分析：现有线索还不足以判断问题方向。\n置信度：未知\n下一步：请补充出错前的操作、页面状态或具体报错。"
 }
 ```
 
@@ -88,4 +117,4 @@ curl -i -H 'Content-Type: application/json' --data '{}' \
 ```
 
 - 空请求应返回 400 和“请在 /anno 后描述问题”，表示路由可达。若返回 404，检查服务版本、`ANNO_ENABLED` 是否开启以及网关是否转发新路径。仅凭 `/health/ready` 返回 200 无法判断新路由是否可用。
-- 最后在测试群用一条已有 Sentry 记录的真实预发问题执行 `/anno`，确认只在原群收到一次回复，并核对链接中的项目、事件与数据集。再用一条线索不足的问题验证无链接时的展示。
+- 在测试群用已知有 Sentry 记录的接口异常验证链接、项目和数据集，再用结算失败和仅含数据集编号的提问验证初判与追问。每次只应在原群收到一次回复。

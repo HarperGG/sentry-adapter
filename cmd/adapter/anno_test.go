@@ -112,7 +112,7 @@ func TestAnnoSync(t *testing.T) {
 	if resp.StatusCode != 200 || time.Since(start) < 150*time.Millisecond || json.NewDecoder(resp.Body).Decode(&got) != nil {
 		t.Fatalf("unexpected synchronous response: %d", resp.StatusCode)
 	}
-	if got.Confidence != "中" || got.ConfidenceScore == nil || *got.ConfidenceScore != 60 ||
+	if got.Basis != "sentry" || got.Confidence != "中" || got.ConfidenceScore == nil || *got.ConfidenceScore != 60 ||
 		!strings.HasSuffix(got.SentryURL, "/organizations/sentry/issues/42/") || !strings.Contains(got.Reply, got.SentryURL) ||
 		!strings.Contains(got.Reply, "检查请求超时") || strings.Contains(got.Reply, "fake.invalid") || strings.Contains(got.Reply, "@") {
 		t.Fatalf("invalid reply: %+v", got)
@@ -174,7 +174,7 @@ func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
 				}
 			})
 			w := httptest.NewRecorder()
-			handler(w, annoRequest(`{"content":"`+annoQuestion+`"}`))
+			handler(w, annoRequest(`{"content":"数据集ID：181238-abc，麻烦帮忙看一下"}`))
 			var got annoResponse
 			if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.SentryURL != "" || got.ConfidenceScore != nil || strings.Contains(w.Body.String(), "检查请求超时") {
 				t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
@@ -182,10 +182,82 @@ func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
 			if tc.status == 200 && (got.Confidence != "未知" || got.Status != "信息不足" || got.NextStep == "") {
 				t.Fatalf("missing fallback %s", w.Body.String())
 			}
-			if tc.name == "no match" && (got.Analysis != "未找到对应的检查记录" || got.NextStep != "请提供发生时间") {
+			if tc.name == "no match" && (got.Basis != "insufficient" || got.NextStep != "请提供发生时间") {
 				t.Fatalf("lost useful clarification: %s", w.Body.String())
 			}
 		})
+	}
+}
+
+const settlementQuestion = "火山云，生产环境，PSD_3D，数据集ID：PSD_3D_20261221155440013_1，标注结算和扣罚已经配置，但结算状态显示结算失败，辛苦看下什么问题"
+
+func TestAnnoDescriptionOnly(t *testing.T) {
+	const report = `{"feedback_type":"platform_bug","analysis_status":"部分完成","analysis_basis":"description",
+	"feedback_summary":{"description":"配置后仍显示结算失败"},"matched_issue_id":null,"matched_event_id":null,
+	"root_cause":{"category":"业务结算","conclusion":"已配置不代表本批次命中了规则，平台故障仍需核实。","confidence":"低","confidence_score":30},
+	"evidence":[],"recommendations":{"verification_steps":["核对这次结算使用的规则版本和失败明细。"]}}`
+	handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/create_session":
+			fmt.Fprint(w, `{"code":"0000","data":{"sessionId":"settlement"}}`)
+		case "/chat_stream":
+			var input map[string]string
+			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+				t.Error(err)
+			}
+			for _, want := range []string{settlementQuestion, `"dataset_id":"PSD_3D_20261221155440013_1"`, "跳过 Sentry", "analysis_basis=description"} {
+				if !strings.Contains(input["message"], want) {
+					t.Errorf("missing %q in request", want)
+				}
+			}
+			frame, _ := json.Marshal(map[string]string{"type": "text", "content": report})
+			fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"done\",\"reason\":\"completed\"}\n\n", frame)
+		default:
+			t.Error("unexpected Sentry verification for description-only report")
+		}
+	})
+	w := httptest.NewRecorder()
+	handler(w, annoRequest(`{"content":"`+settlementQuestion+`"}`))
+	var got annoResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Status != "部分完成" ||
+		got.Category != "业务结算" || got.Basis != "description" || got.SentryURL != "" ||
+		got.Confidence != "低" || got.ConfidenceScore == nil || *got.ConfidenceScore != 30 ||
+		!strings.Contains(got.Reply, "仅依据描述") || !strings.Contains(got.Reply, "本批次") || !strings.Contains(got.Reply, "规则版本") {
+		t.Fatalf("unexpected reply: %s", w.Body.String())
+	}
+}
+
+func TestAnnoDirectionWithoutVerifiedEvent(t *testing.T) {
+	// A legacy no-match report must not make users search Sentry themselves.
+	var legacy agentos.AnnoReport
+	legacy.AnalysisStatus = "信息不足"
+	legacy.Recommendations.VerificationSteps = []string{"去 Sentry 查询"}
+	for _, tc := range []struct{ question, category, action string }{
+		{settlementQuestion, "业务结算", "失败明细"},
+		{"腾讯云，Lane_map，数据集：637724，状态是数据准备失败", "数据准备", "首条报错"},
+		{annoQuestion, "任务流转", "节点"},
+		{"点云缺失，某帧看不到目标", "数据质量", "源文件"},
+		{"结算失败，接口返回 500", "平台或接口", "报错"},
+		{"结算失败，没有接口报错", "业务结算", "失败明细"},
+		{"权限没有生效", "业务配置", "适用范围"},
+	} {
+		got := annoResult(tc.question, legacy, "")
+		if got.Category != tc.category || got.Basis != "description" || got.Confidence != "低" ||
+			got.ConfidenceScore == nil || *got.ConfidenceScore != 30 || !strings.Contains(got.Reply, tc.action) ||
+			strings.Contains(got.Reply, "Sentry") || got.SentryURL != "" {
+			t.Errorf("question %q: %+v", tc.question, got)
+		}
+	}
+	var rejected agentos.AnnoReport
+	if err := json.Unmarshal([]byte(annoReport), &rejected); err != nil {
+		t.Fatal(err)
+	}
+	rejected.AnalysisBasis = "description"
+	rejected.RootCause.Category = "平台或接口"
+	got := annoResult(settlementQuestion, rejected, "")
+	if got.Category != "业务结算" || got.Confidence != "低" || strings.Contains(got.Reply, "超时") ||
+		strings.Contains(got.Reply, "自动检查") || got.SentryURL != "" {
+		t.Fatalf("leaked unverified Sentry findings: %+v", got)
 	}
 }
 

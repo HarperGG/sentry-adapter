@@ -26,6 +26,8 @@ var (
 
 type annoResponse struct {
 	Status          string `json:"analysis_status"`
+	Basis           string `json:"analysis_basis"`
+	Category        string `json:"category"`
 	Analysis        string `json:"analysis"`
 	Confidence      string `json:"confidence"`
 	ConfidenceScore *int   `json:"confidence_score"`
@@ -94,7 +96,8 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 		}
 		report, err := agent.AnalyzeAnno(ctx, cfg.SentryOrg, cfg.AnnoAllowedProjects, question, datasetID)
 		var link string
-		if err == nil && report.Notifiable() {
+		// Reports produced before analysis_basis was introduced have an empty basis.
+		if err == nil && (report.AnalysisBasis == "" || report.AnalysisBasis == "sentry") && report.Notifiable() {
 			link, err = sc.VerifyAnnoMatch(ctx, cfg.SentryOrg, cfg.AnnoAllowedProjects, report.MatchedIssueID, report.MatchedEventID, datasetID)
 		}
 		switch {
@@ -108,34 +111,40 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 			fail(http.StatusBadGateway, "分析或 Sentry 核验失败，请稍后重试")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(annoResult(report, link))
+		_ = json.NewEncoder(w).Encode(annoResult(question, report, link))
 	}
 }
 
-func annoResult(report agentos.AnnoReport, link string) annoResponse {
-	result := annoResponse{
-		Status: "信息不足", Analysis: "暂未核实与本次问题匹配的 Sentry 事件，无法判断原因。",
-		Confidence: "未知", NextStep: "请补充发生时间、数据集 ID 或报错信息。",
+func annoResult(question string, report agentos.AnnoReport, link string) annoResponse {
+	var step string
+	if steps := report.Recommendations.VerificationSteps; len(steps) > 0 {
+		step = dingtalk.PlainText(steps[0])
 	}
-	if report.AnalysisStatus == "信息不足" && report.RootCause.Confidence == "未知" {
-		if explanation := dingtalk.PlainText(report.RootCause.Conclusion); explanation != "" {
-			result.Analysis = explanation
+	var result annoResponse
+	switch {
+	case link != "":
+		result = annoResponse{
+			Status: report.AnalysisStatus, Basis: "sentry", SentryURL: link,
+			Category: dingtalk.PlainText(report.RootCause.Category), Analysis: dingtalk.PlainText(report.RootCause.Conclusion),
+			Confidence: report.RootCause.Confidence, ConfidenceScore: report.RootCause.ConfidenceScore, NextStep: step,
 		}
-	}
-	if link != "" {
-		result.Status = report.AnalysisStatus
-		result.Analysis = dingtalk.PlainText(report.RootCause.Conclusion)
-		result.Confidence = report.RootCause.Confidence
-		result.ConfidenceScore = report.RootCause.ConfidenceScore
-		result.SentryURL = link
-		result.NextStep = ""
-	}
-	if steps := report.Recommendations.VerificationSteps; len(steps) > 0 && (link != "" || report.AnalysisStatus == "信息不足") {
-		if step := dingtalk.PlainText(steps[0]); step != "" {
+	case report.DescriptionOnly() && step != "":
+		result = descriptionResult(report.RootCause.Category, dingtalk.PlainText(report.RootCause.Conclusion), step)
+	case report.AnalysisBasis == "insufficient" && report.AnalysisStatus == "信息不足" && report.NoEvent():
+		result = insufficientResult(step)
+	default:
+		// Never reuse a rejected match's conclusion, confidence or verification steps.
+		result = directionFromQuestion(question)
+		if result.Basis == "insufficient" && report.AnalysisBasis == "" && report.AnalysisStatus == "信息不足" && report.NoEvent() && step != "" {
 			result.NextStep = step
 		}
 	}
-	result.Reply = "分析：" + result.Analysis + "\n置信度：" + result.Confidence
+	if result.Basis == "description" {
+		result.Reply = "初判方向：" + result.Category + "（仅依据描述）\n"
+	} else if result.Basis == "sentry" && result.Category != "无法判定" {
+		result.Reply = "问题类型：" + result.Category + "\n"
+	}
+	result.Reply += "分析：" + result.Analysis + "\n置信度：" + result.Confidence
 	if result.ConfidenceScore != nil {
 		result.Reply += fmt.Sprintf("（%d/100）", *result.ConfidenceScore)
 	}
