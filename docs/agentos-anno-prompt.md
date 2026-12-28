@@ -33,7 +33,7 @@
 - `insufficient` 连操作和现象都无法确定时才使用。analysis_status 填“信息不足”，category 填“无法判定”，confidence 填“未知”，confidence_score 填 null。追问最有用的一项信息，避免重复索要用户已提供的线索。
 - `sentry` 有唯一可靠匹配。analysis_status 填“分析完成”或“部分完成”。matched_issue_id 是数字 Issue ID 字符串，matched_event_id 是同一 Issue 下能核实数据集和现象的 32 位十六进制 Event ID。不要以另一 Issue 下的关联错误 ID 代替。evidence 至少含一项 observation 和 reference，reference 写可回查的事件 ID。category 根据实际证据填写。置信度取“高”与 90（直接证据解释机制）、“中”与 60（多项证据指向同一原因）、“低”与 30（已核实症状但机制未明）或“未知”与 null。
 
-conclusion 用一两句中文。verification_steps 第一项给一个能区分原因的具体动作，优先告诉用户查看哪个结果、如何解读。不要让用户自己去检索 Sentry，不要声称看过未提供的后台日志或配置。发群内容省略人名、内部标识、路径、完整请求体、地址和凭证。以下示例只展示结算场景的格式，按实际问题填写。
+conclusion 用一句中文概括最可能的原因或待核实处，45 字以内，保留不确定性，不复述提问、分类或检索过程。verification_steps 按优先级给 1 到 3 个不重复的动作，每项单独一个数组元素，25 字以内。信息不足只追问一句。不要自行编号、加标题或写 Markdown，适配器负责排版。不要让用户自己检索 Sentry，不要声称看过未提供的后台日志或配置。省略人名、内部标识、路径、完整请求体、地址和凭证。以下示例只展示结算场景的格式，按实际问题填写。
 
 ```json
 {
@@ -44,12 +44,12 @@ conclusion 用一两句中文。verification_steps 第一项给一个能区分�
   "matched_event_id": null,
   "feedback_summary": {"description": "已配置标注结算和扣罚，结算仍显示失败。"},
   "root_cause": {
-    "conclusion": "已配置结算和扣罚，还需确认本批次是否命中规则、待结算明细是否完整。仅凭失败状态无法排除平台异常。",
+    "conclusion": "本批次可能未命中规则，或结算明细校验失败。",
     "category": "业务结算",
     "confidence": "低",
     "confidence_score": 30
   },
   "evidence": [],
-  "recommendations": {"verification_steps": ["请查看本次结算的首条失败明细。若提示未匹配规则，核对生效时间和适用品类。若提示缺少字段，核对对应的结算数据。"]}
+  "recommendations": {"verification_steps": ["查看首条失败明细。", "若未匹配规则，核对生效时间和适用品类。", "若缺少字段，核对结算数据。"]}
 }
 ```

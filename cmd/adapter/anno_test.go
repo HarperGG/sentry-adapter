@@ -113,7 +113,7 @@ func TestAnnoSync(t *testing.T) {
 		t.Fatalf("unexpected synchronous response: %d", resp.StatusCode)
 	}
 	if got.Basis != "sentry" || got.Confidence != "中" || got.ConfidenceScore == nil || *got.ConfidenceScore != 60 ||
-		!strings.HasSuffix(got.SentryURL, "/organizations/sentry/issues/42/") || !strings.Contains(got.Reply, got.SentryURL) ||
+		!strings.HasSuffix(got.SentryURL, "/organizations/sentry/issues/42/") || !strings.HasSuffix(got.Reply, "\n\n[查看 Sentry 异常]("+got.SentryURL+")") ||
 		!strings.Contains(got.Reply, "检查请求超时") || strings.Contains(got.Reply, "fake.invalid") || strings.Contains(got.Reply, "@") {
 		t.Fatalf("invalid reply: %+v", got)
 	}
@@ -205,7 +205,7 @@ func TestAnnoDescriptionOnly(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 				t.Error(err)
 			}
-			for _, want := range []string{settlementQuestion, `"dataset_id":"PSD_3D_20261221155440013_1"`, "跳过 Sentry", "analysis_basis=description"} {
+			for _, want := range []string{settlementQuestion, `"dataset_id":"PSD_3D_20261221155440013_1"`, "跳过 Sentry", "analysis_basis=description", "每项单独一个数组元素"} {
 				if !strings.Contains(input["message"], want) {
 					t.Errorf("missing %q in request", want)
 				}
@@ -224,6 +224,51 @@ func TestAnnoDescriptionOnly(t *testing.T) {
 		got.Confidence != "低" || got.ConfidenceScore == nil || *got.ConfidenceScore != 30 ||
 		!strings.Contains(got.Reply, "仅依据描述") || !strings.Contains(got.Reply, "本批次") || !strings.Contains(got.Reply, "规则版本") {
 		t.Fatalf("unexpected reply: %s", w.Body.String())
+	}
+}
+
+func TestAnnoMarkdownLayout(t *testing.T) {
+	const question = "火山云，生产环境，4D_lidar_seg，4个数据集状态为算法验收通过，未流转至已交付"
+	var report agentos.AnnoReport
+	report.AnalysisBasis, report.AnalysisStatus = "description", "部分完成"
+	report.RootCause.Category = "任务流转"
+	report.RootCause.Conclusion = "验收通过后未交付，可能是交付任务未生成或执行失败。"
+	report.RootCause.Confidence, report.RootCause.ConfidenceScore = "低", new(30)
+	report.Recommendations.VerificationSteps = []string{
+		"确认验收节点是否完成。", "检查是否生成交付任务。", "若已生成，查看任务执行记录。", "多余的第四条。",
+	}
+	got := annoResult(question, report, "")
+	const want = "🔍 **初判方向：任务流转**（仅依据描述）\n\n**问题分析**\n\n" +
+		"验收通过后未交付，可能是交付任务未生成或执行失败。\n\n**置信度：** 低（30/100）\n\n**建议排查**\n\n" +
+		"1. 确认验收节点是否完成。\n\n2. 检查是否生成交付任务。\n\n3. 若已生成，查看任务执行记录。"
+	if got.Reply != want || got.NextStep != report.Recommendations.VerificationSteps[0] || got.Analysis != report.RootCause.Conclusion {
+		t.Fatalf("unexpected group reply or changed structured fields: %+v", got)
+	}
+	// Old prompts put several checks in one field.
+	report.Recommendations.VerificationSteps = []string{"1. 确认验收节点是否完成。检查是否生成交付任务；检查是否生成交付任务。若已生成，查看任务执行记录。"}
+	report.RootCause.Conclusion += strings.Repeat("重复说明。", 14)
+	got = annoResult(question, report, "")
+	if !strings.Contains(got.Reply, "3. 若已生成，查看任务执行记录。") || len([]rune(got.Reply)) > 175 || got.Analysis != report.RootCause.Conclusion {
+		t.Fatal(got.Reply)
+	}
+	report.AnalysisStatus, report.AnalysisBasis = "信息不足", "insufficient"
+	report.Recommendations.VerificationSteps = []string{"请提供具体报错。", "不应显示的第二个追问。"}
+	if reply := annoResult("帮忙看下", report, "").Reply; reply != "🔍 **信息不足**\n\n**请补充**\n\n请提供具体报错。" {
+		t.Fatal(reply)
+	}
+}
+
+func TestAnnoMarkdownSafeFields(t *testing.T) {
+	got := descriptionResult("数据准备", "文件 **异常** "+strings.Repeat("测", 80), "").markdownReply([]string{
+		"检查 [详情](https://fake.invalid) @所有人", "核实 token 及 password=secret123",
+	})
+	for _, bad := range []string{"**异常**", "[详情]", "fake.invalid", "@所有人", "secret123", "�"} {
+		if strings.Contains(got, bad) {
+			t.Fatalf("unsafe reply: %s", got)
+		}
+	}
+	if !strings.Contains(got, "…") || !strings.Contains(got, "2. 核实") {
+		t.Fatal(got)
 	}
 }
 

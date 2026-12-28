@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"mime"
@@ -116,8 +115,9 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 }
 
 func annoResult(question string, report agentos.AnnoReport, link string) annoResponse {
+	steps := report.Recommendations.VerificationSteps
 	var step string
-	if steps := report.Recommendations.VerificationSteps; len(steps) > 0 {
+	if len(steps) > 0 {
 		step = dingtalk.PlainText(steps[0])
 	}
 	var result annoResponse
@@ -134,25 +134,15 @@ func annoResult(question string, report agentos.AnnoReport, link string) annoRes
 		result = insufficientResult(step)
 	default:
 		// Never reuse a rejected match's conclusion, confidence or verification steps.
+		steps = nil
 		result = directionFromQuestion(question)
 		if result.Basis == "insufficient" && report.AnalysisBasis == "" && report.AnalysisStatus == "信息不足" && report.NoEvent() && step != "" {
 			result.NextStep = step
 		}
 	}
-	if result.Basis == "description" {
-		result.Reply = "初判方向：" + result.Category + "（仅依据描述）\n"
-	} else if result.Basis == "sentry" && result.Category != "无法判定" {
-		result.Reply = "问题类型：" + result.Category + "\n"
+	if len(steps) == 0 && result.NextStep != "" {
+		steps = []string{result.NextStep}
 	}
-	result.Reply += "分析：" + result.Analysis + "\n置信度：" + result.Confidence
-	if result.ConfidenceScore != nil {
-		result.Reply += fmt.Sprintf("（%d/100）", *result.ConfidenceScore)
-	}
-	if result.NextStep != "" {
-		result.Reply += "\n下一步：" + result.NextStep
-	}
-	if link != "" {
-		result.Reply += "\nSentry：" + link
-	}
+	result.Reply = result.markdownReply(steps)
 	return result
 }

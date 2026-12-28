@@ -275,13 +275,23 @@ func sanitizedText(value string) string {
 	return inlineURL.ReplaceAllString(value, "（链接已省略）")
 }
 
-// PlainText prepares a model-generated field for a plain-text group reply.
+// PlainText sanitizes a model-generated field before it goes into the API response.
 func PlainText(value string) string {
 	value = strings.ReplaceAll(sanitizedText(value), "@", "＠")
 	if runes := []rune(value); len(runes) > maxFieldRunes {
 		return string(runes[:maxFieldRunes]) + "…"
 	}
 	return value
+}
+
+// EscapeMarkdown escapes an already sanitized field, leaving formatting to the template.
+func EscapeMarkdown(text string) string {
+	return escapeText.Replace(text)
+}
+
+// IssueLink formats a Sentry URL that the caller has verified.
+func IssueLink(verifiedURL string) string {
+	return "[查看 Sentry 异常](" + markdownLink.Replace(verifiedURL) + ")"
 }
 
 func escapeField(value, fallback string) string {

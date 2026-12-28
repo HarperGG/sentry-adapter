@@ -6,7 +6,7 @@
 
 小助手开发同事可直接查看[智驾小助手 /anno 接入文档](docs/dingtalk-anno-api.md)，其中包含命令处理、请求与响应示例及联调步骤。
 
-智驾小助手收到群里的 `/anno` 命令后，调用 `POST /api/v1/anno/analyze`，等到 HTTP 请求完成，将成功响应的 `reply` 作为纯文本发回原群。群和用户权限由小助手校验。适配器不创建 Teambition 任务，不写入反馈队列，也不调用固定群 webhook。
+智驾小助手收到群里的 `/anno` 命令后，调用 `POST /api/v1/anno/analyze`，等到 HTTP 请求完成，将成功响应的 `reply` 作为 Markdown 发回原群，保留段落间的空行。群和用户权限由小助手校验。适配器不创建 Teambition 任务，不写入反馈队列，也不调用固定群 webhook。
 
 Agent 先根据现象选择排查方向。仅有结算失败、数据准备失败、任务卡住等业务状态时，按描述给出初判和核查建议。出现白屏、请求超时、接口报错等技术线索时，再尝试核对 Sentry。未查到事件不能排除平台故障。
 
@@ -14,7 +14,7 @@ Agent 先根据现象选择排查方向。仅有结算失败、数据准备失�
 
 1. 默认复用反馈 Agent `200004`。先在 AgentOS 将[群排障提示词](docs/agentos-anno-prompt.md)放在[已有反馈提示词](docs/agentos-feedback-prompt.md)之前并发布。保留只读 Sentry MCP，确认可按项目、标签检索 Issue，能查看具体 Event。若要隔离群查询的权限或发布节奏，可给独立应用使用同一份群排障提示词，设置 `ANNO_AGENTOS_APP_ID` 覆盖默认的 `AGENTOS_APP_ID`。
 
-   从旧版升级时，先部署新版适配器，再用新版群排障提示词**替换**原有的 `task=anno_diagnosis` 分支并发布，保留反馈分支。仅转发 `reply` 的小助手无需改动。
+   从旧版升级时，先部署新版适配器，再用新版群排障提示词**替换**原有的 `task=anno_diagnosis` 分支并发布，保留反馈分支。已有分类提示词的部署仅更新回复格式时，部署适配器即可。简短回答的要求随请求发送，标题、分段和编号由适配器生成。
 2. 在私有 `.env.rca` 里配置以下变量，然后重新创建适配器容器。上游沿用 `AGENTOS_BASE_URL`、`AGENTOS_USER_ID` 和可选的 `AGENTOS_BEARER_TOKEN`。适配器的 Sentry 账号也需有候选项目 Issue 和 Event 读取权限。
 
    ```dotenv
@@ -47,7 +47,7 @@ curl -sS --max-time 780 "$ADAPTER_URL/api/v1/anno/analyze" \
   "confidence_score": 60,
   "sentry_url": "https://sentry.example.org/organizations/sentry/issues/42/",
   "next_step": "核对该时段自动检查服务的执行日志。",
-  "reply": "问题类型：平台或接口\n分析：自动检查请求超时，尚需确认检查服务是否完成处理。\n置信度：中（60/100）\n下一步：核对该时段自动检查服务的执行日志。\nSentry：https://sentry.example.org/organizations/sentry/issues/42/"
+  "reply": "🔍 **问题类型：平台或接口**\n\n**问题分析**\n\n自动检查请求超时，尚需确认检查服务是否完成处理。\n\n**置信度：** 中（60/100）\n\n**建议排查**\n\n1. 核对该时段自动检查服务的执行日志。\n\n[查看 Sentry 异常](https://sentry.example.org/organizations/sentry/issues/42/)"
 }
 ```
 
