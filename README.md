@@ -8,7 +8,9 @@
 
 智驾小助手收到群里的 `/anno` 命令后，调用 `POST /api/v1/anno/analyze`，等到 HTTP 请求完成，将成功响应的 `reply` 作为 Markdown 发回原群，保留段落间的空行。群和用户权限由小助手校验。适配器不创建 Teambition 任务，不写入反馈队列，也不调用固定群 webhook。
 
-Agent 先根据现象选择排查方向。仅有结算失败、数据准备失败、任务卡住等业务状态时，按描述给出初判和核查建议。出现白屏、请求超时、接口报错等技术线索时，再尝试核对 Sentry。未查到事件不能排除平台故障。
+问题中同时有数据集 ID 和页面报错、保存失败、白屏、请求超时等明确技术线索时，适配器先在允许项目中按 `dataset_id` 检索最近 24 小时的 Sentry 异常。最多检查 5 个 Issue，每个读取最多 2 条事件，取首条数据集匹配且有可用异常摘要的事件。检索限时 15 秒。适配器把脱敏摘要交给 AgentOS 比对报错、品类、云和操作，未取得候选时仍可由 Agent 的只读工具查找。只有结算失败、数据准备失败、任务卡住等业务状态时，按描述初判。
+
+生产对应 `anno-dev`。需要同时排查预发和生产时，设置 `ANNO_ALLOWED_PROJECTS=anno-pre,anno-dev` 并确认适配器的 Sentry 账号可以读取这两个项目。启动日志的 `allowed_projects` 显示生效范围。排查漏匹配时，查看 `anno Sentry search` 的候选数量、`anno Sentry search incomplete` 的查询错误，以及 `anno analysis complete` 中 Agent 返回的 `agent_basis` 和最终的 `basis`。
 
 ### 启用
 

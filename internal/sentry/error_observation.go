@@ -26,25 +26,23 @@ type exceptionValue struct {
 	Value string `json:"value"`
 }
 
+type errorEvent struct {
+	eventResponse
+	Type     string         `json:"type"`
+	Platform string         `json:"platform"`
+	Metadata exceptionValue `json:"metadata"`
+	Entries  []struct {
+		Type string          `json:"type"`
+		Data json.RawMessage `json:"data"`
+	} `json:"entries"`
+}
+
 func (c *Client) GetErrorObservation(ctx context.Context, org, project, eventID string) (*ErrorObservation, error) {
 	wantID := normalizeEventID(eventID)
 	if org == "" || project == "" || wantID == "" || wantID == "00000000000000000000000000000000" {
 		return nil, errors.New("invalid project error identity")
 	}
-	var event struct {
-		ID       string         `json:"id"`
-		EventID  string         `json:"eventID"`
-		Type     string         `json:"type"`
-		Metadata exceptionValue `json:"metadata"`
-		Tags     []struct {
-			Key   string          `json:"key"`
-			Value json.RawMessage `json:"value"`
-		} `json:"tags"`
-		Entries []struct {
-			Type string          `json:"type"`
-			Data json.RawMessage `json:"data"`
-		} `json:"entries"`
-	}
+	var event errorEvent
 	path := "/api/0/projects/" + url.PathEscape(org) + "/" + url.PathEscape(project) + "/events/" + wantID + "/"
 	if err := c.getJSON(ctx, path, &event); err != nil {
 		return nil, err
@@ -56,6 +54,10 @@ func (c *Client) GetErrorObservation(ctx context.Context, org, project, eventID 
 	if normalizeEventID(gotID) != wantID || event.Type != "error" {
 		return nil, errors.New("Sentry did not return the requested error event")
 	}
+	return event.observation(wantID), nil
+}
+
+func (event errorEvent) observation(wantID string) *ErrorObservation {
 	observation := ErrorObservation{EventID: wantID}
 	for _, tag := range event.Tags {
 		var stage string
@@ -82,9 +84,9 @@ func (c *Client) GetErrorObservation(ctx context.Context, org, project, eventID 
 	}
 	observation.ExceptionValue, observation.ResourceFile, observation.HTTPStatus = diagnosticMessage(exception.Value)
 	if observation == (ErrorObservation{EventID: wantID}) {
-		return nil, nil
+		return nil
 	}
-	return &observation, nil
+	return &observation
 }
 
 var (

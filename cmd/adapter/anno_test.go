@@ -27,7 +27,7 @@ const annoReport = `{"feedback_type":"platform_bug","analysis_status":"部分完
 "recommendations":{"verification_steps":["核查自动检查服务日志"]},
 "links":{"sentry_issue":"https://fake.invalid/issues/1/"}}`
 
-func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc) http.HandlerFunc {
+func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc, projects ...string) http.HandlerFunc {
 	t.Helper()
 	server := httptest.NewServer(upstream)
 	t.Cleanup(server.Close)
@@ -39,7 +39,10 @@ func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc) http.HandlerFun
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := config.Config{SentryOrg: "sentry", AnnoAllowedProjects: []string{"anno-pre"}}
+	if len(projects) == 0 {
+		projects = []string{"anno-pre"}
+	}
+	cfg := config.Config{SentryOrg: "sentry", AnnoAllowedProjects: projects}
 	return annoHandler(cfg, agent, sc, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
@@ -116,6 +119,92 @@ func TestAnnoSync(t *testing.T) {
 		!strings.HasSuffix(got.SentryURL, "/organizations/sentry/issues/42/") || !strings.HasSuffix(got.Reply, "\n\n[查看 Sentry 异常]("+got.SentryURL+")") ||
 		!strings.Contains(got.Reply, "检查请求超时") || strings.Contains(got.Reply, "fake.invalid") || strings.Contains(got.Reply, "@") {
 		t.Fatalf("invalid reply: %+v", got)
+	}
+}
+
+func TestAnnoPageErrorSearch(t *testing.T) {
+	const question = "Road_3D, 数据集id: 437110, 页面报错：标注数据保存失败，道路场景 没有选值"
+	const event = `{"type":"error","eventID":"` + annoEvent + `","platform":"javascript","metadata":{"type":"Error","value":"道路场景 没有选值"},"tags":[{"key":"dataset_id","value":"437110"},{"key":"task_type","value":"Road_3D"}],"user":{"name":"private_user"}}`
+	for _, mode := range []string{"match", "invalid selection", "unavailable"} {
+		t.Run(mode, func(t *testing.T) {
+			handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
+				q := r.URL.Query()
+				switch r.URL.Path {
+				case "/api/0/organizations/sentry/issues/":
+					if q.Get("query") != "project:[anno-pre,anno-dev] dataset_id:437110" || q.Get("statsPeriod") != "24h" || r.Header.Get("Authorization") != "Bearer sentry-key" {
+						t.Error("incorrect Sentry lookup")
+					}
+					if mode == "unavailable" {
+						w.WriteHeader(http.StatusGatewayTimeout)
+						return
+					}
+					fmt.Fprint(w, `[{"id":"1","project":{"slug":"other"}},{"id":"42","project":{"slug":"anno-dev"}}]`)
+				case "/api/0/organizations/sentry/issues/42/events/":
+					if q.Get("query") != "dataset_id:437110" || q.Get("full") != "true" {
+						t.Error("missing event filter")
+					}
+					wrong := strings.NewReplacer(annoEvent, strings.Repeat("b", 32), "437110", "4371100", "道路场景", "其他场景").Replace(event)
+					fmt.Fprintf(w, "[%s,%s]", wrong, event)
+				case "/create_session":
+					fmt.Fprint(w, `{"code":"0000","data":{"sessionId":"session"}}`)
+				case "/chat_stream":
+					var body map[string]string
+					if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+						t.Error(err)
+					}
+					msg := body["message"]
+					report := strings.NewReplacer(`"feedback_type"`, `"analysis_basis":"sentry","feedback_type"`, "检查请求超时", "校验未通过", "请求超时", "道路场景 没有选值").Replace(annoReport)
+					if mode == "unavailable" {
+						if strings.Contains(msg, "sentry_candidates=") {
+							t.Error("unexpected candidates")
+						}
+						report = `{"analysis_status":"信息不足","root_cause":{"confidence":"未知"}}`
+					} else {
+						for _, want := range []string{"sentry_candidates=", `"event_id":"` + annoEvent + `"`, `"issue_id":"42"`, `"exception_value":"道路场景 没有选值"`, `"task_type":"Road_3D"`} {
+							if !strings.Contains(msg, want) {
+								t.Errorf("missing %q", want)
+							}
+						}
+						if strings.Contains(msg, "private_user") || strings.Contains(msg, "其他场景") {
+							t.Error("leaked user data or another dataset")
+						}
+						if mode == "invalid selection" {
+							report = strings.ReplaceAll(report, annoEvent, strings.Repeat("c", 32))
+						}
+					}
+					frame, _ := json.Marshal(map[string]string{"type": "text", "content": report})
+					fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"done\",\"reason\":\"completed\"}\n\n", frame)
+				case "/api/0/organizations/sentry/issues/42/":
+					fmt.Fprint(w, `{"id":"42","project":{"slug":"anno-dev"}}`)
+				case "/api/0/organizations/sentry/issues/42/events/" + annoEvent + "/":
+					fmt.Fprint(w, event)
+				default:
+					t.Errorf("unexpected path %s", r.URL.Path)
+				}
+			}, "anno-pre", "anno-dev")
+			w := httptest.NewRecorder()
+			handler(w, annoRequest(`{"content":"`+question+`"}`))
+			var got annoResponse
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+				t.Fatalf("unexpected response %s", w.Body.String())
+			}
+			if mode == "match" {
+				if got.Basis != "sentry" || !strings.HasSuffix(got.SentryURL, "/issues/42/") || strings.Contains(got.Reply, "仅依据描述") {
+					t.Fatalf("missing verified event %+v", got)
+				}
+			} else if got.Basis != "description" || got.SentryURL != "" || got.Category != "平台或接口" || strings.Contains(got.Reply, "校验未通过") {
+				t.Fatalf("unsafe fallback %+v", got)
+			}
+		})
+	}
+}
+
+func TestAnnoProjectScope(t *testing.T) {
+	if len(annoProjects("生产环境，保存失败", []string{"anno-pre"})) != 0 {
+		t.Error("searched outside requested environment")
+	}
+	if got := annoProjects("预发环境，保存失败", []string{"anno-pre", "anno-dev"}); len(got) != 1 || got[0] != "anno-pre" {
+		t.Errorf("unexpected projects %v", got)
 	}
 }
 
