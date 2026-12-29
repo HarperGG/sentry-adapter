@@ -18,7 +18,9 @@
 
    发布时按上述顺序合并两个文件，替换同名旧规则。开头的【源码核对】同时适用于群排障和平台异常反馈。AgentOS 和适配器都更新后，`/anno` 才使用 `analysis_basis=code`。旧请求不带 `supports_code_basis=true`，仍按原有响应格式处理。
 
-   **按需核对前端代码**。Agent 使用已有工作区的 `skills/git-pull-branch/scripts/pull_branch.py` 同步裸仓库 `annotation_fro`，需要可执行该脚本、可访问 GitLab 且能读取仓库。脚本完成后核对分支和提交，用 dulwich 读取该次提交。生产和环境未知默认参考 master，预发与测试默认参考 develop，实际发布版本以可核实的提交为准。同步失败时只使用已有证据。只有结算或流转状态时跳过同步。
+   **按需核对前端代码**。在 AgentOS 文件管理中将 [inspect_source.py](scripts/agentos/inspect_source.py) 上传到 `skills/git-pull-branch/scripts/`，与已有的 `pull_branch.py` 同级，再发布提示词。该脚本只在 AgentOS 的 Linux 工作区运行，依赖现有技能、dulwich 和裸仓库 `annotation_fro`，无需放到适配器容器。生产和环境未知参考 master，预发与测试参考 develop，实际发布版本以可核实的提交为准。结算或流转状态等纯业务问题跳过检索。
+
+   验收时可在 AgentOS 工作区执行 `python3 skills/git-pull-branch/scripts/inspect_source.py master TSR 图片加载`。一次调用依次完成增量同步、核验提交和批量检索，最多返回四处带行号的片段。明确品类只查 `src/views/label/<模块>`，品类未知用 `ANY`。同步上限 13 秒，扫描文件内容的时间预算 4 秒。若有可靠的发布提交，末尾可追加 `sha=<40位小写提交号>`，核对输出的 `READ` 是否为该提交。更新冲突、同步失败或无结果时降级，不使用旧缓存。30 秒是端到端性能目标，非硬超时。脚本测试使用 `python -m unittest discover -s scripts/agentos`，需安装 dulwich。
 
    代码引用仅由 AgentOS 报告，适配器校验引用格式、置信度及事件字段，不直接访问 GitLab。无可靠事件且命中代码时只返回低置信度初判，群消息不展示提交、文件路径或源码。工作区命令权限由 AgentOS 管理，提示词无法替代权限隔离。建议将脚本和凭据与其他数字人隔离，仅授予目标仓库只读权限。
 2. 在私有 `.env.rca` 里配置以下变量，然后重新创建适配器容器。上游沿用 `AGENTOS_BASE_URL`、`AGENTOS_USER_ID` 和可选的 `AGENTOS_BEARER_TOKEN`。适配器的 Sentry 账号也需有候选项目 Issue 和 Event 读取权限。
