@@ -15,6 +15,8 @@ func (r annoResponse) markdownReply(steps []string) string {
 	switch r.Basis {
 	case "description":
 		title = "🔍 **初判方向：" + briefField(r.Category, 16) + "**（仅依据描述）"
+	case "code":
+		title = "🔍 **初判方向：" + briefField(r.Category, 16) + "**（参考源码，现场待核实）"
 	case "sentry":
 		title = "🔍 **Sentry 关联异常**"
 		if r.Category != "" && r.Category != "无法判定" {

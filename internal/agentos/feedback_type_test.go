@@ -59,6 +59,9 @@ func TestEvidenceForNotification(t *testing.T) {
 func TestAnalysisPromptFollowsVerifiedFeedbackType(t *testing.T) {
 	for kind, field := range map[string]string{"platform_bug": "root_cause", "data_issue": "feedback_summary.impact", "other": "triage.suggested_category"} {
 		message, err := analysisMessage("123", "https://sentry.example/issues/123/", "F1", kind, FeedbackSource{})
+		if strings.Contains(message, "git-pull-branch") != (kind == "platform_bug") {
+			t.Errorf("unexpected source lookup instruction for %s", kind)
+		}
 		if err != nil || !strings.Contains(message, "feedback_type="+kind) || !strings.Contains(message, "反馈事件本身的 Event ID：F1") || !strings.Contains(message, field) {
 			t.Fatalf("incomplete %s task: %v", kind, err)
 		}

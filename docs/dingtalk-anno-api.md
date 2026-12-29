@@ -35,11 +35,12 @@ curl -sS -i --connect-timeout 5 --max-time 780 \
   "${ADAPTER_URL}/api/v1/anno/analyze"
 ```
 
-`reply` 使用加粗标题、空行和最多三条编号建议。已支持 Markdown 且原样转发的小助手无需改动。自定义卡片仍可读取纯文本 `analysis` 和首条建议 `next_step`，并用 `category` 和 `analysis_basis` 展示问题方向和依据。以下三种结果都返回 HTTP 200，示例为模拟数据。
+`reply` 使用加粗标题、空行和最多三条编号建议。已支持 Markdown 且原样转发的小助手无需改动。自定义卡片仍可读取纯文本 `analysis` 和首条建议 `next_step`，并用 `category` 和 `analysis_basis` 展示问题方向和依据。以下四种结果都返回 HTTP 200，示例为模拟数据。
 
 | analysis_basis | 如何展示 |
 | --- | --- |
 | `sentry` | 已核对相关 Sentry 事件，可展示链接。事件相关性不等于根因已确定 |
+| `code` | 参考源码，现场待核实。AgentOS 提供了相关代码位置，无可靠 Sentry 事件。低置信度（30/100），无链接 |
 | `description` | 仅依据用户描述的初判。包括业务现象跳过检索、查询不可用、未匹配或核验不通过。低置信度，无链接 |
 | `insufficient` | 无法确定排查方向，显示追问。未知置信度，无链接 |
 

@@ -110,7 +110,7 @@ func analysisMessage(issueID, issueURL, eventID, feedbackType string, source Fee
 	var task string
 	switch feedbackType {
 	case "platform_bug":
-		task = "执行平台异常研判，沿用应用的 root_cause 和置信度规则。区分反馈人自述、已观察到的事实和仍待验证的原因。"
+		task = "执行平台异常研判，沿用应用的 root_cause 和置信度规则。区分反馈人自述、已观察到的事实和仍待验证的原因。" + sourceCheck
 	case "data_issue":
 		task = "整理数据现象。在 feedback_summary.description 写现象，在 feedback_summary.impact 写已知批次、数据集、视角、帧范围或影响范围；标明来自用户描述还是已独立核实，未知范围明确写待核实。缺少原始数据对照时不推断故障机制。"
 	case "other":

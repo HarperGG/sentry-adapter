@@ -67,7 +67,7 @@ func TestAnnoSync(t *testing.T) {
 				if input["sessionId"] != "new-session" || strings.Contains(input["message"], "@智驾小助手") {
 					t.Error("unexpected session or unstripped command")
 				}
-				for _, want := range []string{annoQuestion, `"dataset_id":"181238-abc"`, `"allowed_projects":["anno-pre"]`, "sentry_list_issues", "matched_event_id"} {
+				for _, want := range []string{annoQuestion, `"dataset_id":"181238-abc"`, `"allowed_projects":["anno-pre"]`, "sentry_list_issues", "matched_event_id", "\nsupports_code_basis=true\n", "git-pull-branch"} {
 					if !strings.Contains(input["message"], want) {
 						t.Errorf("missing prompt field %s", want)
 					}
@@ -361,6 +361,46 @@ func TestAnnoMarkdownSafeFields(t *testing.T) {
 	}
 }
 
+func TestAnnoCodeEvidence(t *testing.T) {
+	const q = "页面报错，标注数据保存失败"
+	var report agentos.AnnoReport
+	if err := json.Unmarshal([]byte(annoReport), &report); err != nil {
+		t.Fatal(err)
+	}
+	report.AnalysisBasis = "code"
+	report.MatchedIssueID, report.MatchedEventID = "", ""
+	report.RootCause.Category = "平台或接口"
+	report.RootCause.Conclusion = "可能在提交前被必填校验拦截。"
+	report.RootCause.Confidence = "低"
+	*report.RootCause.ConfidenceScore = 30
+	report.Evidence = []agentos.Evidence{{Observation: "校验失败会提前返回", Reference: "annotation_fro@123abcd:useAnnotationData.ts:340"}}
+	got := annoResult(q, report, "")
+	if got.Basis != "code" || got.SentryURL != "" || got.Analysis != report.RootCause.Conclusion ||
+		!strings.Contains(got.Reply, "参考源码，现场待核实") || strings.Contains(got.Reply, "123abcd") || *got.ConfidenceScore != 30 {
+		t.Fatalf("unexpected code result %+v", got)
+	}
+	for name, change := range map[string]func(*agentos.AnnoReport){
+		"missing citation": func(r *agentos.AnnoReport) { r.Evidence = nil },
+		"mixed evidence": func(r *agentos.AnnoReport) {
+			r.Evidence = append(r.Evidence, agentos.Evidence{Observation: "错误", Reference: annoEvent})
+		},
+		"event":            func(r *agentos.AnnoReport) { r.MatchedEventID = annoEvent },
+		"unverified issue": func(r *agentos.AnnoReport) { r.MatchedIssueID = "42" },
+		"overconfident": func(r *agentos.AnnoReport) {
+			score := 90
+			r.RootCause.Confidence = "高"
+			r.RootCause.ConfidenceScore = &score
+		},
+	} {
+		bad := report
+		change(&bad)
+		got := annoResult(q, bad, "")
+		if got.Basis != "description" || strings.Contains(got.Reply, "必填校验") || got.SentryURL != "" {
+			t.Errorf("%s: %+v", name, got)
+		}
+	}
+}
+
 func TestAnnoDirectionWithoutVerifiedEvent(t *testing.T) {
 	// A legacy no-match report must not make users search Sentry themselves.
 	var legacy agentos.AnnoReport
@@ -372,6 +412,7 @@ func TestAnnoDirectionWithoutVerifiedEvent(t *testing.T) {
 		{annoQuestion, "任务流转", "节点"},
 		{"点云缺失，某帧看不到目标", "数据质量", "源文件"},
 		{"结算失败，接口返回 500", "平台或接口", "报错"},
+		{"tsr 品类，dataset_id：633070 操作页面时，报错：图片加载异常", "平台或接口", "报错"},
 		{"结算失败，没有接口报错", "业务结算", "失败明细"},
 		{"权限没有生效", "业务配置", "适用范围"},
 	} {

@@ -174,6 +174,9 @@ func annoResult(question string, report agentos.AnnoReport, link string) annoRes
 		}
 	case report.DescriptionOnly() && step != "":
 		result = descriptionResult(report.RootCause.Category, dingtalk.PlainText(report.RootCause.Conclusion), step)
+	case report.CodeOnly() && step != "":
+		result = descriptionResult(report.RootCause.Category, dingtalk.PlainText(report.RootCause.Conclusion), step)
+		result.Basis = "code"
 	case report.AnalysisBasis == "insufficient" && report.AnalysisStatus == "信息不足" && report.NoEvent():
 		result = insufficientResult(step)
 	default:
