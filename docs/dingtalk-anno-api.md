@@ -35,7 +35,7 @@ curl -sS -i --connect-timeout 5 --max-time 780 \
   "${ADAPTER_URL}/api/v1/anno/analyze"
 ```
 
-`reply` 使用加粗标题、空行和最多三条编号建议。已支持 Markdown 且原样转发的小助手无需改动。自定义卡片仍可读取纯文本 `analysis` 和首条建议 `next_step`，并用 `category` 和 `analysis_basis` 展示问题方向和依据。以下四种结果都返回 HTTP 200，示例为模拟数据。
+`reply` 的问题分析一般用 2 到 3 句话说明出错环节、判断依据和仍需核实的原因，最多展示 160 字。保留加粗标题、空行和最多三条编号建议。已支持 Markdown 且原样转发的小助手无需改动。自定义卡片仍可读取纯文本 `analysis` 和首条建议 `next_step`，并用 `category` 和 `analysis_basis` 展示问题方向和依据。以下四种结果都返回 HTTP 200，示例为模拟数据。
 
 | analysis_basis | 如何展示 |
 | --- | --- |
@@ -51,12 +51,12 @@ curl -sS -i --connect-timeout 5 --max-time 780 \
   "analysis_status": "部分完成",
   "analysis_basis": "sentry",
   "category": "平台或接口",
-  "analysis": "自动检查请求超时，尚需确认服务端是否完成处理。",
+  "analysis": "自动检查请求超时，页面在等待期限内没有收到结果。服务端可能仍在执行，也可能已经完成但结果没有回传，仅凭超时提示无法确认任务是否失败。",
   "confidence": "中",
   "confidence_score": 60,
   "sentry_url": "https://sentry.example.org/organizations/sentry/issues/42/",
   "next_step": "核对该时段的自动检查服务日志。",
-  "reply": "🔍 **问题类型：平台或接口**\n\n**问题分析**\n\n自动检查请求超时，尚需确认服务端是否完成处理。\n\n**置信度：** 中（60/100）\n\n**建议排查**\n\n1. 核对该时段的自动检查服务日志。\n\n[查看 Sentry 异常](https://sentry.example.org/organizations/sentry/issues/42/)"
+  "reply": "🔍 **问题类型：平台或接口**\n\n**问题分析**\n\n自动检查请求超时，页面在等待期限内没有收到结果。服务端可能仍在执行，也可能已经完成但结果没有回传，仅凭超时提示无法确认任务是否失败。\n\n**置信度：** 中（60/100）\n\n**建议排查**\n\n1. 核对该时段的自动检查服务日志。\n\n[查看 Sentry 异常](https://sentry.example.org/organizations/sentry/issues/42/)"
 }
 ```
 
@@ -69,11 +69,11 @@ curl -sS -i --connect-timeout 5 --max-time 780 \
   "analysis_status": "部分完成",
   "analysis_basis": "description",
   "category": "业务结算",
-  "analysis": "本批次可能未命中规则，或结算明细校验失败。",
+  "analysis": "结算和扣罚规则已经配置，但还不能确定本批次是否满足生效条件。若规则已匹配，结算明细缺少必填字段也可能导致失败，需看首条失败明细才能区分。",
   "confidence": "低",
   "confidence_score": 30,
   "next_step": "查看首条失败明细。",
-  "reply": "🔍 **初判方向：业务结算**（仅依据描述）\n\n**问题分析**\n\n本批次可能未命中规则，或结算明细校验失败。\n\n**置信度：** 低（30/100）\n\n**建议排查**\n\n1. 查看首条失败明细。\n\n2. 若未匹配规则，核对生效时间和适用品类。\n\n3. 若缺少字段，核对结算数据。"
+  "reply": "🔍 **初判方向：业务结算**（仅依据描述）\n\n**问题分析**\n\n结算和扣罚规则已经配置，但还不能确定本批次是否满足生效条件。若规则已匹配，结算明细缺少必填字段也可能导致失败，需看首条失败明细才能区分。\n\n**置信度：** 低（30/100）\n\n**建议排查**\n\n1. 查看首条失败明细。\n\n2. 若未匹配规则，核对生效时间和适用品类。\n\n3. 若缺少字段，核对结算数据。"
 }
 ```
 

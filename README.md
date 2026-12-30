@@ -50,12 +50,12 @@ curl -sS --max-time 780 "$ADAPTER_URL/api/v1/anno/analyze" \
   "analysis_status": "部分完成",
   "analysis_basis": "sentry",
   "category": "平台或接口",
-  "analysis": "自动检查请求超时，尚需确认检查服务是否完成处理。",
+  "analysis": "自动检查请求超时，页面在等待期限内没有收到结果。服务端可能仍在执行，也可能已经完成但结果没有回传，仅凭超时提示无法确认任务是否失败。",
   "confidence": "中",
   "confidence_score": 60,
   "sentry_url": "https://sentry.example.org/organizations/sentry/issues/42/",
   "next_step": "核对该时段自动检查服务的执行日志。",
-  "reply": "🔍 **问题类型：平台或接口**\n\n**问题分析**\n\n自动检查请求超时，尚需确认检查服务是否完成处理。\n\n**置信度：** 中（60/100）\n\n**建议排查**\n\n1. 核对该时段自动检查服务的执行日志。\n\n[查看 Sentry 异常](https://sentry.example.org/organizations/sentry/issues/42/)"
+  "reply": "🔍 **问题类型：平台或接口**\n\n**问题分析**\n\n自动检查请求超时，页面在等待期限内没有收到结果。服务端可能仍在执行，也可能已经完成但结果没有回传，仅凭超时提示无法确认任务是否失败。\n\n**置信度：** 中（60/100）\n\n**建议排查**\n\n1. 核对该时段自动检查服务的执行日志。\n\n[查看 Sentry 异常](https://sentry.example.org/organizations/sentry/issues/42/)"
 }
 ```
 

@@ -297,7 +297,7 @@ func TestAnnoDescriptionOnly(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 				t.Error(err)
 			}
-			for _, want := range []string{settlementQuestion, `"dataset_id":"PSD_3D_20261221155440013_1"`, "跳过 Sentry", "analysis_basis=description", "每项单独一个数组元素"} {
+			for _, want := range []string{settlementQuestion, `"dataset_id":"PSD_3D_20261221155440013_1"`, "跳过 Sentry", "analysis_basis=description", "conclusion 用 2 到 3 句", "每项单独一个数组元素"} {
 				if !strings.Contains(input["message"], want) {
 					t.Errorf("missing %q in request", want)
 				}
@@ -338,9 +338,11 @@ func TestAnnoMarkdownLayout(t *testing.T) {
 	}
 	// Old prompts put several checks in one field.
 	report.Recommendations.VerificationSteps = []string{"1. 确认验收节点是否完成。检查是否生成交付任务；检查是否生成交付任务。若已生成，查看任务执行记录。"}
-	report.RootCause.Conclusion += strings.Repeat("重复说明。", 14)
+	report.RootCause.Conclusion += strings.Repeat("重复说明。", 30)
 	got = annoResult(question, report, "")
-	if !strings.Contains(got.Reply, "3. 若已生成，查看任务执行记录。") || len([]rune(got.Reply)) > 175 || got.Analysis != report.RootCause.Conclusion {
+	_, body, _ := strings.Cut(got.Reply, "**问题分析**\n\n")
+	analysis, _, _ := strings.Cut(body, "\n\n**置信度")
+	if !strings.Contains(got.Reply, "3. 若已生成，查看任务执行记录。") || len([]rune(analysis)) > 160 || !strings.HasSuffix(analysis, "。") || got.Analysis != report.RootCause.Conclusion {
 		t.Fatal(got.Reply)
 	}
 	report.AnalysisStatus, report.AnalysisBasis = "信息不足", "insufficient"
@@ -350,8 +352,18 @@ func TestAnnoMarkdownLayout(t *testing.T) {
 	}
 }
 
+func TestAnnoDetailedAnalysis(t *testing.T) {
+	const explanation = "保存前，页面会检查“道路场景”是否有值。这次校验没有读到有效值，保存因此中断。仅凭这条异常还无法区分是没有选择，还是页面已选但选项没有写入校验读取的字段。"
+	for _, basis := range []string{"sentry", "code", "description"} {
+		result := annoResponse{Basis: basis, Category: "平台或接口", Analysis: explanation}
+		if reply := result.markdownReply(nil); !strings.Contains(reply, explanation+"\n\n**置信度") {
+			t.Errorf("%s lost the explanation or caveat: %s", basis, reply)
+		}
+	}
+}
+
 func TestAnnoMarkdownSafeFields(t *testing.T) {
-	got := descriptionResult("数据准备", "文件 **异常** "+strings.Repeat("测", 80), "").markdownReply([]string{
+	got := descriptionResult("数据准备", "文件 **异常** "+strings.Repeat("测", 160), "").markdownReply([]string{
 		"检查 [详情](https://fake.invalid) @所有人", "核实 token 及 password=secret123",
 	})
 	for _, bad := range []string{"**异常**", "[详情]", "fake.invalid", "@所有人", "secret123", "�"} {
@@ -416,6 +428,7 @@ func TestAnnoDirectionWithoutVerifiedEvent(t *testing.T) {
 		{"点云缺失，某帧看不到目标", "数据质量", "源文件"},
 		{"结算失败，接口返回 500", "平台或接口", "报错"},
 		{"tsr 品类，dataset_id：633070 操作页面时，报错：图片加载异常", "平台或接口", "报错"},
+		{"页面报错：标注数据保存失败，道路场景 没有选值", "平台或接口", "字段校验"},
 		{"结算失败，没有接口报错", "业务结算", "失败明细"},
 		{"权限没有生效", "业务配置", "适用范围"},
 	} {

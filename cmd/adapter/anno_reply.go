@@ -30,7 +30,7 @@ func (r annoResponse) markdownReply(steps []string) string {
 	if r.ConfidenceScore != nil {
 		confidence += fmt.Sprintf("（%d/100）", *r.ConfidenceScore)
 	}
-	blocks := []string{title, "**问题分析**", briefField(r.Analysis, 60), confidence}
+	blocks := []string{title, "**问题分析**", briefField(r.Analysis, 160), confidence}
 	if actions := briefActions(steps); len(actions) > 0 {
 		blocks = append(blocks, "**建议排查**")
 		for i, action := range actions {
