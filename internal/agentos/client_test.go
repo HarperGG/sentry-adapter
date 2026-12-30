@@ -92,7 +92,52 @@ func TestStreamRequiresCompletedAssistantReport(t *testing.T) {
 		"stale":      textFrame("```json\n"+reportJSON+"\n```\n取证失败。") + doneFrame,
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := readReportStream(strings.NewReader(stream), "platform_bug"); err == nil {
+			var reply strings.Builder
+			if err := readAssistantText(strings.NewReader(stream), &reply); err != nil {
+				return
+			}
+			if _, err := extractReport(reply.String(), "platform_bug"); err == nil {
+				t.Fatal("accepted unusable report")
+			}
+			if _, err := extractAnnoReport(reply.String()); err == nil {
+				t.Fatal("accepted unusable anno report")
+			}
+		})
+	}
+}
+
+func TestAnnoReportWithProse(t *testing.T) {
+	report := strings.Replace(reportJSON, "页面保存失败", `页面保存失败 } \"{test}\" { `, 1)
+	for _, text := range []string{
+		report,
+		"分析如下。\n" + report + "\n请核实现场。",
+		"分析如下。\r\n```JSON\r\n" + report + "\r\n```\r\n以上供参考。",
+		"\ufeff```\n" + report + "\n```",
+	} {
+		raw, err := extractAnnoReport(text)
+		if err != nil || string(raw) != report {
+			t.Fatalf("failed to recover original anno report: %v", err)
+		}
+	}
+}
+
+func TestAnnoRejectsUnsafeReports(t *testing.T) {
+	for name, text := range map[string]string{
+		"empty":              "  ",
+		"prose only":         "没有可用报告",
+		"two reports":        reportJSON + "\n更正\n" + reportJSON,
+		"two fenced reports": "```json\n" + reportJSON + "\n```\n```json\n" + reportJSON + "\n```",
+		"truncated":          "结果如下\n" + reportJSON[:len(reportJSON)-1],
+		"malformed":          `{"a":,}` + reportJSON,
+		"nested":             `{"tool":` + reportJSON + "}",
+		"incomplete wrapper": `{"tool":` + reportJSON,
+		"array":              "[" + reportJSON + "]",
+		"withdrawn":          reportJSON + "请忽略上述报告。",
+		"wrong type":         "结果\n" + dataReport,
+		"invalid structure":  "结果\n" + `{"analysis_status":"分析完成"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := extractAnnoReport(text); err == nil {
 				t.Fatal("accepted unusable report")
 			}
 		})

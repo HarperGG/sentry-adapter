@@ -63,7 +63,9 @@ curl -sS --max-time 780 "$ADAPTER_URL/api/v1/anno/analyze" \
 
 仅依据描述的初判返回 `analysis_basis=description`，状态为“部分完成”，置信度为低（30/100）。确实无法判断方向时返回 `analysis_basis=insufficient`，状态为“信息不足”，分数为 `null`。两者均返回 HTTP 200，省略 `sentry_url`。分数代表证据强度。
 
-错误响应含 `error` 字段。HTTP 400 表示输入无效，413 表示请求超过 16 KiB，415 表示媒体类型错误，429 表示该实例的 8 个并发名额已满，502 表示上游失败或报告无效，504 表示超时。
+分析期间上游调用失败、报告无效或适配器超时，连接可写时返回 HTTP 200、`analysis_status=分析失败` 和 `analysis_basis=failed`。小助手照常转发 `reply`。按业务状态统计失败，避免只监控 HTTP 5xx。输入错误和限流仍返回非 200，响应含 `error` 和 `reply`。HTTP 400 表示输入无效，413 表示请求超过 16 KiB，415 表示媒体类型错误，429 表示该实例的 8 个并发名额已满。
+
+`/anno` 只从已正常结束的 AgentOS 正文提取一份完整的 JSON 报告，允许前后带说明文字或 Markdown 围栏。空正文、截断、多个对象或未通过结构校验时，查看 `anno analysis failed` 的 `stage` 和 `error`。完成和失败日志均含 `agentos_session_id`（未建会话时为空）、`reply_bytes`（助手正文的 UTF-8 字节数）、`agentos_ms` 和 `duration_ms`（含 Sentry 检索和核验的总耗时）。日志不保存问题原文、报告正文或工具输出。
 
 ## 用户反馈分析与群通知
 

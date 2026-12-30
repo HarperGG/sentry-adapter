@@ -12,7 +12,11 @@ const triageReport = `{"analysis_status":"分析完成","feedback_type":"other",
 func TestCategoryReportsWithoutRootCause(t *testing.T) {
 	for _, tc := range []struct{ kind, report string }{{"data_issue", dataReport}, {"other", triageReport}} {
 		stream := textFrame("分析结果\n```json\n"+tc.report+"\n```") + doneFrame
-		raw, err := readReportStream(strings.NewReader(stream), tc.kind)
+		var reply strings.Builder
+		if err := readAssistantText(strings.NewReader(stream), &reply); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := extractReport(reply.String(), tc.kind)
 		if err != nil {
 			t.Fatal(err)
 		}

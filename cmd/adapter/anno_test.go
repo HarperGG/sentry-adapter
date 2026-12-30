@@ -29,6 +29,11 @@ const annoReport = `{"feedback_type":"platform_bug","analysis_status":"部分完
 
 func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc, projects ...string) http.HandlerFunc {
 	t.Helper()
+	return newLoggedAnnoTestHandler(t, io.Discard, upstream, projects...)
+}
+
+func newLoggedAnnoTestHandler(t *testing.T, logs io.Writer, upstream http.HandlerFunc, projects ...string) http.HandlerFunc {
+	t.Helper()
 	server := httptest.NewServer(upstream)
 	t.Cleanup(server.Close)
 	agent, err := agentos.New(server.URL, "200004", "adapter", "agent-key")
@@ -43,7 +48,7 @@ func newAnnoTestHandler(t *testing.T, upstream http.HandlerFunc, projects ...str
 		projects = []string{"anno-pre"}
 	}
 	cfg := config.Config{SentryOrg: "sentry", AnnoAllowedProjects: projects}
-	return annoHandler(cfg, agent, sc, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return annoHandler(cfg, agent, sc, slog.New(slog.NewJSONHandler(logs, nil)))
 }
 
 func annoRequest(body string) *http.Request {
@@ -228,23 +233,77 @@ func TestAnnoInput(t *testing.T) {
 		r.Header.Set("Content-Type", tc.media)
 		w := httptest.NewRecorder()
 		handler(w, r)
-		if w.Code != tc.status || !json.Valid(w.Body.Bytes()) {
+		var response map[string]string
+		if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &response) != nil || response["reply"] == "" || response["error"] == "" {
 			t.Errorf("got %d, want %d", w.Code, tc.status)
 		}
+	}
+}
+
+func TestAnnoDiagnosticsAndReply(t *testing.T) {
+	const done = "data: {\"type\":\"done\",\"reason\":\"completed\"}\n\n"
+	for _, tc := range []struct {
+		name, text, ending, reason string
+	}{
+		{"prose", "private_text\n" + `{"analysis_status":"信息不足"}` + "\n仅供参考。", done, ""},
+		{"empty", "", done, "empty AgentOS assistant text"},
+		{"truncated", `{"private_text":`, done, "truncated AgentOS report JSON"},
+		{"invalid", `{"private_text":!}`, done, "invalid AgentOS report JSON at byte"},
+		{"incomplete stream", annoReport, "", "stream ended before completion"},
+		{"upstream failure", "", "event:error\ndata:{}\n\n", "stream reported an error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs strings.Builder
+			handler := newLoggedAnnoTestHandler(t, &logs, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/create_session":
+					fmt.Fprint(w, `{"code":"0000","data":{"sessionId":"trace-23"}}`)
+				case "/chat_stream":
+					frame, _ := json.Marshal(map[string]string{"type": "text", "content": tc.text})
+					fmt.Fprint(w, "event:tool_end\ndata:{\"content\":\"private_tool\"}\n\n")
+					fmt.Fprintf(w, "data: %s\n\n%s", frame, tc.ending)
+				default:
+					t.Error("unexpected upstream request")
+				}
+			})
+			w := httptest.NewRecorder()
+			handler(w, annoRequest(`{"content":"private_question"}`))
+			var got annoResponse
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Reply == "" || got.SentryURL != "" {
+				t.Fatalf("missing bot response %d %s", w.Code, w.Body.String())
+			}
+			var entry map[string]any
+			if json.Unmarshal([]byte(logs.String()), &entry) != nil || entry["agentos_session_id"] != "trace-23" ||
+				entry["reply_bytes"] != float64(len(tc.text)) || entry["duration_ms"] == nil || entry["agentos_ms"] == nil {
+				t.Fatalf("missing diagnostics: %s", logs.String())
+			}
+			if tc.reason == "" {
+				if got.Status != "信息不足" || entry["msg"] != "anno analysis complete" {
+					t.Fatal("valid report with prose was rejected")
+				}
+			} else if got.Status != "分析失败" || !strings.Contains(got.Reply, "稍后重试") ||
+				entry["stage"] != "agentos" || !strings.Contains(logs.String(), tc.reason) {
+				t.Fatalf("unexpected failure: %s %s", w.Body.String(), logs.String())
+			}
+			if strings.Contains(w.Body.String()+logs.String(), "private_") || strings.Contains(w.Body.String(), "trace-23") {
+				t.Fatal("leaked private input, tool output, or session")
+			}
+		})
 	}
 }
 
 func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
 	for _, tc := range []struct {
 		name, report, project, dataset string
-		status                         int
+		basis                          string
 	}{
-		{"no match", `{"analysis_status":"信息不足","root_cause":{"confidence":"未知","conclusion":"未找到对应的检查记录"},"recommendations":{"verification_steps":["请提供发生时间"]}}`, "", "", 200},
-		{"wrong project", annoReport, "anno-dev", "181238-abc", 200},
-		{"wrong dataset", annoReport, "anno-pre", "181238", 200},
-		{"invalid report", `{}`, "", "", 502},
-		{"inconsistent confidence", strings.Replace(annoReport, "60", "90", 1), "", "", 502},
-		{"failed", `{"analysis_status":"分析失败"}`, "", "", 502},
+		{"no match", `{"analysis_status":"信息不足","root_cause":{"confidence":"未知","conclusion":"未找到对应的检查记录"},"recommendations":{"verification_steps":["请提供发生时间"]}}`, "", "", "insufficient"},
+		{"wrong project", annoReport, "anno-dev", "181238-abc", "insufficient"},
+		{"wrong dataset", annoReport, "anno-pre", "181238", "insufficient"},
+		{"invalid report", `{}`, "", "", "failed"},
+		{"inconsistent confidence", strings.Replace(annoReport, "60", "90", 1), "", "", "failed"},
+		{"failed", `{"analysis_status":"分析失败"}`, "", "", "failed"},
+		{"verification failed", annoReport, "unavailable", "", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			handler := newAnnoTestHandler(t, func(w http.ResponseWriter, r *http.Request) {
@@ -255,6 +314,10 @@ func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
 					frame, _ := json.Marshal(map[string]string{"type": "text", "content": tc.report})
 					fmt.Fprintf(w, "data: %s\n\ndata: {\"type\":\"done\",\"reason\":\"completed\"}\n\n", frame)
 				case "/api/0/organizations/sentry/issues/42/":
+					if tc.project == "unavailable" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+						return
+					}
 					fmt.Fprintf(w, `{"id":"42","project":{"slug":%q}}`, tc.project)
 				case "/api/0/organizations/sentry/issues/42/events/" + annoEvent + "/":
 					if tc.project != "anno-pre" {
@@ -268,10 +331,19 @@ func TestAnnoUnverifiedAndFailedAnalysis(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler(w, annoRequest(`{"content":"数据集ID：181238-abc，麻烦帮忙看一下"}`))
 			var got annoResponse
-			if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.SentryURL != "" || got.ConfidenceScore != nil || strings.Contains(w.Body.String(), "检查请求超时") {
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.SentryURL != "" || got.ConfidenceScore != nil || strings.Contains(w.Body.String(), "检查请求超时") {
 				t.Fatalf("unexpected response %d %s", w.Code, w.Body.String())
 			}
-			if tc.status == 200 && (got.Confidence != "未知" || got.Status != "信息不足" || got.NextStep == "") {
+			if got.Basis != tc.basis || got.Confidence != "未知" || got.Reply == "" {
+				t.Fatalf("missing fallback %s", w.Body.String())
+			}
+			if tc.basis == "failed" {
+				if got.Status != "分析失败" || !strings.Contains(got.Reply, "稍后重试") {
+					t.Fatalf("missing failure notice %s", w.Body.String())
+				}
+				return
+			}
+			if got.Status != "信息不足" || got.NextStep == "" {
 				t.Fatalf("missing fallback %s", w.Body.String())
 			}
 			if tc.name == "no match" && (got.Basis != "insufficient" || got.NextStep != "请提供发生时间") {
@@ -481,7 +553,8 @@ func TestAnnoCancellationAndTimeout(t *testing.T) {
 	defer stop()
 	w = httptest.NewRecorder()
 	handler(w, annoRequest(`{"content":"卡住了"}`).WithContext(expired))
-	if w.Code != 504 {
-		t.Fatalf("expected timeout: %d", w.Code)
+	var got annoResponse
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Status != "分析失败" || !strings.Contains(got.Reply, "分析超时") {
+		t.Fatalf("missing timeout notice: %d %s", w.Code, w.Body.String())
 	}
 }

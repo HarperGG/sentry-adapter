@@ -36,6 +36,16 @@ type annoResponse struct {
 	Reply           string `json:"reply"`
 }
 
+// The bot forwards reply on HTTP 200. Keep failed analyses distinct from
+// both a low-confidence diagnosis and a request for more information.
+func failedAnnoResult(message string) annoResponse {
+	return annoResponse{
+		Status: "分析失败", Basis: "failed", Confidence: "未知",
+		Analysis: message,
+		Reply:    "⚠️ **本次问题分析未完成**\n\n" + message,
+	}
+}
+
 func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, logger *slog.Logger) http.HandlerFunc {
 	// Bound simultaneous long-lived requests independently of webhook workers.
 	slots := make(chan struct{}, 8)
@@ -44,7 +54,7 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 		w.Header().Set("Cache-Control", "no-store")
 		fail := func(status int, message string) {
 			w.WriteHeader(status)
-			_ = json.NewEncoder(w).Encode(map[string]string{"error": message})
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": message, "reply": message})
 		}
 		if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType != "application/json" {
 			fail(http.StatusUnsupportedMediaType, "请使用 application/json")
@@ -87,6 +97,7 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 		}
 
 		// The server's default 5s write deadline is for short webhook requests.
+		started := time.Now()
 		ctx, cancel := context.WithTimeout(r.Context(), agentos.AnalysisTimeout)
 		defer cancel()
 		deadline, _ := ctx.Deadline()
@@ -112,29 +123,51 @@ func annoHandler(cfg config.Config, agent *agentos.Client, sc *sentry.Client, lo
 			}
 			logger.Info("anno Sentry search", "projects", projects, "candidates", len(candidates))
 		}
-		report, err := agent.AnalyzeAnno(ctx, cfg.SentryOrg, projects, question, datasetID, candidates)
+		agentStart := time.Now()
+		report, trace, err := agent.AnalyzeAnno(ctx, cfg.SentryOrg, projects, question, datasetID, candidates)
+		agentDuration := time.Since(agentStart)
+		stage := "agentos"
 		var link string
 		// Reports produced before analysis_basis was introduced have an empty basis.
 		if err == nil && (report.AnalysisBasis == "" || report.AnalysisBasis == "sentry") && report.Notifiable() {
 			if len(candidates) == 0 || slices.ContainsFunc(candidates, func(c sentry.AnnoCandidate) bool {
 				return c.Matches(report.MatchedIssueID, report.MatchedEventID)
 			}) {
+				stage = "sentry_verify"
 				link, err = sc.VerifyAnnoMatch(ctx, cfg.SentryOrg, projects, report.MatchedIssueID, report.MatchedEventID, datasetID)
 			}
 		}
+		log := logger.With("agentos_session_id", trace.SessionID, "reply_bytes", trace.ReplyBytes,
+			"agentos_ms", agentDuration.Milliseconds(), "duration_ms", time.Since(started).Milliseconds(),
+			"candidates", len(candidates))
+		var failure string
 		switch {
 		case errors.Is(ctx.Err(), context.Canceled):
+			log.Info("anno analysis canceled", "stage", stage)
 			return
 		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
-			fail(http.StatusGatewayTimeout, "分析超时，请稍后重试")
-			return
+			err = context.DeadlineExceeded
+			failure = "分析超时，请稍后重试。"
+		case err != nil && stage == "sentry_verify":
+			failure = "暂时无法核实相关异常记录，请稍后重试。"
+			// Transport errors can include the lookup URL.
+			var apiErr *sentry.APIError
+			if !errors.As(err, &apiErr) {
+				err = errors.New("Sentry verification failed")
+			}
 		case err != nil || report.AnalysisStatus == "分析失败":
-			logger.Warn("anno analysis failed", "status", report.AnalysisStatus, "error", err)
-			fail(http.StatusBadGateway, "分析或 Sentry 核验失败，请稍后重试")
+			if err == nil {
+				err = errors.New("AgentOS reported analysis failure")
+			}
+			failure = "智能分析服务暂时无法给出结果，请稍后重试。若多次出现，请联系平台管理员。"
+		}
+		if failure != "" {
+			log.Warn("anno analysis failed", "stage", stage, "status", "分析失败", "error", err)
+			_ = json.NewEncoder(w).Encode(failedAnnoResult(failure))
 			return
 		}
 		result := annoResult(question, report, link)
-		logger.Info("anno analysis complete", "agent_basis", report.AnalysisBasis, "basis", result.Basis, "candidates", len(candidates))
+		log.Info("anno analysis complete", "agent_basis", report.AnalysisBasis, "basis", result.Basis)
 		_ = json.NewEncoder(w).Encode(result)
 	}
 }

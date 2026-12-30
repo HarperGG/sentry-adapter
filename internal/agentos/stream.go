@@ -11,13 +11,12 @@ import (
 
 const maxStreamSize = 16 << 20
 
-// readReportStream extracts the application response, never Sentry tool outputs.
-func readReportStream(body io.Reader, feedbackType string) (json.RawMessage, error) {
+// readAssistantText collects only assistant text, never Sentry tool outputs.
+func readAssistantText(body io.Reader, reply *strings.Builder) error {
 	limited := &io.LimitedReader{R: body, N: maxStreamSize + 1}
 	scanner := bufio.NewScanner(limited)
 	scanner.Buffer(make([]byte, 32<<10), maxStreamSize)
 	var data []string
-	var reply strings.Builder
 	var event string
 	dispatch := func() (bool, error) {
 		if len(data) == 0 {
@@ -54,17 +53,17 @@ func readReportStream(body io.Reader, feedbackType string) (json.RawMessage, err
 	}
 	for scanner.Scan() {
 		if limited.N == 0 {
-			return nil, errors.New("AgentOS stream exceeds size limit")
+			return errors.New("AgentOS stream exceeds size limit")
 		}
 		line := scanner.Text()
 		switch {
 		case line == "":
 			done, err := dispatch()
 			if err != nil {
-				return nil, err
+				return err
 			}
 			if done {
-				return extractReport(reply.String(), feedbackType)
+				return nil
 			}
 			event = ""
 			data = data[:0]
@@ -75,19 +74,19 @@ func readReportStream(body io.Reader, feedbackType string) (json.RawMessage, err
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read AgentOS stream: %w", err)
+		return fmt.Errorf("read AgentOS stream: %w", err)
 	}
 	if limited.N <= 0 {
-		return nil, errors.New("AgentOS stream exceeds size limit")
+		return errors.New("AgentOS stream exceeds size limit")
 	}
 	done, err := dispatch()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !done {
-		return nil, errors.New("AgentOS stream ended before completion")
+		return errors.New("AgentOS stream ended before completion")
 	}
-	return extractReport(reply.String(), feedbackType)
+	return nil
 }
 
 func extractReport(reply, feedbackType string) (json.RawMessage, error) {

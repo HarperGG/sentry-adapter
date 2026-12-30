@@ -86,24 +86,42 @@ func (c *Client) Analyze(ctx context.Context, issueID, issueURL, eventID, feedba
 	if err != nil {
 		return nil, err
 	}
-	return c.runAnalysis(ctx, message, feedbackType)
+	reply, _, err := c.runAssistant(ctx, message)
+	if err != nil {
+		return nil, err
+	}
+	return extractReport(reply, feedbackType)
 }
 
-func (c *Client) runAnalysis(ctx context.Context, message, feedbackType string) (json.RawMessage, error) {
+// AnalysisTrace contains no prompt, tool output or assistant text.
+type AnalysisTrace struct {
+	SessionID  string
+	ReplyBytes int
+}
+
+func (c *Client) runAssistant(ctx context.Context, message string) (string, AnalysisTrace, error) {
+	var trace AnalysisTrace
 	ctx, cancel := context.WithTimeout(ctx, AnalysisTimeout)
 	defer cancel()
 	sessionID, err := c.createSession(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("create AgentOS session: %w", err)
+		return "", trace, fmt.Errorf("create AgentOS session: %w", err)
 	}
+	trace.SessionID = sessionID
 	resp, err := c.post(ctx, "/chat_stream", map[string]string{
 		"agentId": c.appID, "userId": c.userID, "sessionId": sessionID, "message": message,
 	}, "text/event-stream")
 	if err != nil {
-		return nil, fmt.Errorf("start AgentOS analysis: %w", err)
+		return "", trace, fmt.Errorf("start AgentOS analysis: %w", err)
 	}
 	defer resp.Body.Close()
-	return readReportStream(resp.Body, feedbackType)
+	var reply strings.Builder
+	err = readAssistantText(resp.Body, &reply)
+	trace.ReplyBytes = reply.Len()
+	if err != nil {
+		return "", trace, err
+	}
+	return reply.String(), trace, nil
 }
 
 func analysisMessage(issueID, issueURL, eventID, feedbackType string, source FeedbackSource) (string, error) {
