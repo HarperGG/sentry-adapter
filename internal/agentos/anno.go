@@ -64,7 +64,7 @@ func (c *Client) AnalyzeAnno(ctx context.Context, org string, projects []string,
 	if err != nil {
 		return AnnoReport{}, err
 	}
-	retrieval := "页面报错、保存失败、白屏、崩溃、请求超时或接口报错等平台异常应查只读 Sentry MCP。在上述范围用 sentry_list_issues 按完整 dataset_id 检索，优先最近 24 小时，核对 dataset_id 标签、contexts.feedback_details.dataset_id 或 contexts.annotation_task.datasetId。"
+	retrieval := "页面报错、保存失败、白屏、崩溃、请求超时或接口报错等平台异常应查只读 Sentry MCP。在上述范围用 sentry_list_issues 按完整 dataset_id 直接检索最近 7 天的 Issue 和事件（statsPeriod=7d），核对 dataset_id 标签、contexts.feedback_details.dataset_id 或 contexts.annotation_task.datasetId。"
 	if len(projects) == 0 {
 		retrieval = "当前环境不在可查范围，跳过 Sentry，仅按描述初判。"
 	} else if len(candidates) > 0 {

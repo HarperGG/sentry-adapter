@@ -131,7 +131,7 @@ func TestAnnoPageErrorSearch(t *testing.T) {
 				q := r.URL.Query()
 				switch r.URL.Path {
 				case "/api/0/organizations/sentry/issues/":
-					if q.Get("query") != "project:[anno-pre,anno-dev] dataset_id:437110" || q.Get("statsPeriod") != "24h" || r.Header.Get("Authorization") != "Bearer sentry-key" {
+					if q.Get("query") != "project:[anno-pre,anno-dev] dataset_id:437110" || q.Get("statsPeriod") != "7d" || r.Header.Get("Authorization") != "Bearer sentry-key" {
 						t.Error("incorrect Sentry lookup")
 					}
 					if mode == "unavailable" {
@@ -140,7 +140,7 @@ func TestAnnoPageErrorSearch(t *testing.T) {
 					}
 					fmt.Fprint(w, `[{"id":"1","project":{"slug":"other"}},{"id":"42","project":{"slug":"anno-dev"}}]`)
 				case "/api/0/organizations/sentry/issues/42/events/":
-					if q.Get("query") != "dataset_id:437110" || q.Get("full") != "true" {
+					if q.Get("query") != "dataset_id:437110" || q.Get("statsPeriod") != "7d" || q.Get("full") != "true" {
 						t.Error("missing event filter")
 					}
 					wrong := strings.NewReplacer(annoEvent, strings.Repeat("b", 32), "437110", "4371100", "道路场景", "其他场景").Replace(event)
@@ -155,6 +155,9 @@ func TestAnnoPageErrorSearch(t *testing.T) {
 					msg := body["message"]
 					report := strings.NewReplacer(`"feedback_type"`, `"analysis_basis":"sentry","feedback_type"`, "检查请求超时", "校验未通过", "请求超时", "道路场景 没有选值").Replace(annoReport)
 					if mode == "unavailable" {
+						if !strings.Contains(msg, "statsPeriod=7d") {
+							t.Error("missing seven-day Sentry search window in fallback prompt")
+						}
 						if strings.Contains(msg, "sentry_candidates=") {
 							t.Error("unexpected candidates")
 						}

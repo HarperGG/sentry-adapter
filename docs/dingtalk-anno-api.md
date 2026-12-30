@@ -107,7 +107,7 @@ curl -sS -i --connect-timeout 5 --max-time 780 \
 
 ## 4. 联调验收
 
-适配器维护方先部署含新路由的版本，设置 `ANNO_ENABLED=true`，向小助手后端放通网关路径并发布[AgentOS 群排障提示词](agentos-anno-prompt.md)。默认仅查询预发项目 `anno-pre`。测试生产报错时，确认 `ANNO_ALLOWED_PROJECTS` 包含 `anno-dev`，并使用近 24 小时内的真实数据集 ID 和页面报错原文。核对链接指向的具体事件与数据集、品类和报错是否一致。详细配置见 [README](../README.md#钉钉群-anno-同步排障)。
+适配器维护方先部署含新路由的版本，设置 `ANNO_ENABLED=true`，向小助手后端放通网关路径并发布[AgentOS 群排障提示词](agentos-anno-prompt.md)。默认仅查询预发项目 `anno-pre`。测试生产报错时，确认 `ANNO_ALLOWED_PROJECTS` 包含 `anno-dev`，并使用最近 7 天内发生过异常的真实数据集 ID 和页面报错原文。核对链接指向的具体事件与数据集、品类和报错是否一致。详细配置见 [README](../README.md#钉钉群-anno-同步排障)。
 
 在小助手运行环境执行以下检查。空请求不会启动分析。
 

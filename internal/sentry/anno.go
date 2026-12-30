@@ -44,7 +44,7 @@ func (c *Client) FindAnnoErrors(ctx context.Context, org string, projects []stri
 	}
 	base := "/api/0/organizations/" + url.PathEscape(org) + "/issues/"
 	filter := "dataset_id:" + datasetID
-	query := url.Values{"statsPeriod": {"24h"}, "per_page": {"5"}, "query": {"project:[" + strings.Join(projects, ",") + "] " + filter}}
+	query := url.Values{"statsPeriod": {"7d"}, "per_page": {"5"}, "query": {"project:[" + strings.Join(projects, ",") + "] " + filter}}
 	var issues []issueResponse
 	if err := c.getJSON(ctx, base+"?"+query.Encode(), &issues); err != nil {
 		return nil, err

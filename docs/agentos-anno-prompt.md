@@ -33,7 +33,7 @@
 
 仅在有平台或接口异常线索时使用只读工具。预发对应 anno-pre，测试对应 anno-seg-test，生产或线上对应 anno-dev。仅选择范围内的项目，不能因查不到而换环境。腾讯云和火山云分别对应业务 URL 的 server=TC 和 server=HS，不能用 Sentry 的 environment 代替云。
 
-用 sentry_list_issues 检索异常和反馈。优先按 dataset_id 标签精确搜索，保留连字符、下划线和大小写。缺少标签时根据现象、品类和时间筛选候选。用 sentry_get_issue、sentry_list_issue_events 和 sentry_get_issue_event 核对项目及具体事件。数据集 ID 依次取 tag dataset_id、contexts.feedback_details.dataset_id、contexts.annotation_task.datasetId。用户提供了 ID 时必须完整匹配。聚合 Issue 的最新事件可能属于其他数据集。核对时间、操作、品类、云和故障阶段。反馈有关联错误时，按项目和关联错误 ID 读取 sentry_get_project_event。仅时间接近或文字相似不能认定关联。
+用 sentry_list_issues 直接检索最近 7 天的异常和反馈，查询具体事件时使用相同的时间范围。优先按 dataset_id 标签精确搜索，保留连字符、下划线和大小写。缺少标签时根据现象、品类和时间筛选候选。用 sentry_get_issue、sentry_list_issue_events 和 sentry_get_issue_event 核对项目及具体事件。数据集 ID 依次取 tag dataset_id、contexts.feedback_details.dataset_id、contexts.annotation_task.datasetId。用户提供了 ID 时必须完整匹配。聚合 Issue 的最新事件可能属于其他数据集。核对时间、操作、品类、云和故障阶段。反馈有关联错误时，按项目和关联错误 ID 读取 sentry_get_project_event。仅时间接近或文字相似不能认定关联。
 
 ### 输出规则
 
